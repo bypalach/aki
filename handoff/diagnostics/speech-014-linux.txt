@@ -1,0 +1,10 @@
+AKI diagnostics
+OK Qt / SQLite / router / timer
+OK Vosk / Sherpa / llama.cpp / FastAPI
+OK offline speech pack
+OK offline GigaAM / selection / lazy load
+OK torch 2.10.0+cpu
+OK Silero / VAD / ASR / speaker • WeSpeaker 256 • аки открой пожалуйста браузер и покажи погоду
+OK GigaAM / 300 s WAV / cancel / UTF-8 TXT
+OK Sherpa-ONNX GigaAM v4 / editable draft / no submission • Аки, открой, пожалуйста, браузер и покажи погоду.
+PASS

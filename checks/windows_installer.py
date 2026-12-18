@@ -70,7 +70,7 @@ def verify_data(root):
             raise RuntimeError("The temporary owner data did not survive.")
 
 
-def run():
+def run(previous=None):
     guard()
     dist = ROOT / "dist"
     setup = dist / "AKI-Setup.exe"
@@ -78,6 +78,19 @@ def run():
     expected = {name: sha(path) for path, name in entries}
     if "AKI.exe" not in expected or not setup.is_file():
         raise FileNotFoundError("Build AKI before running this check.")
+    if previous:
+        prior_dist = previous.resolve() / "dist"
+        prior_setup = prior_dist / setup.name
+        prior = {name: sha(path) for path, name in items(previous, documents())}
+        prior.update(
+            {name: sha(path) for path, name in items(prior_dist / "AKI", ("**/*",))}
+        )
+        if (
+            not prior_setup.is_file()
+            or "AKI.exe" not in prior
+            or prior["AKI.exe"] == expected["AKI.exe"]
+        ):
+            raise ValueError("Build a distinct previous version first.")
     with tempfile.TemporaryDirectory(prefix="AKI-") as folder:
         root = Path(folder)
         dest = root / "Тест установки"
@@ -98,12 +111,30 @@ def run():
             f"/DIR={dest}",
         ]
         try:
-            for step in ("install", "reinstall"):
+            steps = [("install", setup, expected), ("reinstall", setup, expected)]
+            if previous:
+                steps = [
+                    ("baseline", prior_setup, prior),
+                    ("upgrade", setup, expected),
+                    ("reinstall", setup, expected),
+                    ("rollback", prior_setup, prior),
+                ]
+            for step, image, manifest in steps:
+                if step == "rollback":
+                    if not uninstall.is_file() or not uninstall.resolve().is_relative_to(root.resolve()):
+                        raise RuntimeError("Missing local uninstaller")
+                    # Remove new-only files before restoring the previous image.
+                    subprocess.run(
+                        [str(uninstall), *FLAGS], env=env, check=True, timeout=180
+                    )
+                    wait_removed(dest)
+                    verify_data(data)
+                arguments[0] = str(image)
                 subprocess.run(arguments, env=env, check=True, timeout=300)
-                verify_tree(dest, expected)
+                verify_tree(dest, manifest)
                 verify_data(data)
                 print("OK", step, flush=True)
-                if step == "install":
+                if step != "reinstall":
                     report = root / "report.txt"
                     command = [
                         str(dest / "AKI.exe"),
@@ -127,18 +158,24 @@ def run():
                 subprocess.run(
                     [str(uninstall), *FLAGS], env=env, check=True, timeout=180
                 )
-        deadline = time.monotonic() + 10
-        while dest.exists() and time.monotonic() < deadline:
-            time.sleep(0.2)
-        if dest.exists():
-            raise RuntimeError("Program files left after uninstall.")
-        guard()
+        wait_removed(dest)
         verify_data(data)
-        print("PASS install / reinstall / uninstall / local data")
+        print("PASS", " / ".join(s[0] for s in steps), "/ uninstall / local data")
+
+
+def wait_removed(dest):
+    deadline = time.monotonic() + 10
+    while dest.exists() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if dest.exists():
+        raise RuntimeError("Program files left after uninstall.")
+    guard()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-account", action="store_true", required=True)
-    parser.parse_args()
-    run()
+    parser.add_argument(
+        "--previous", type=Path, help="Built 0.1.3 checkout for upgrade and rollback"
+    )
+    run(parser.parse_args().previous)

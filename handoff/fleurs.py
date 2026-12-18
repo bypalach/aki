@@ -93,8 +93,16 @@ def run(root, giga=False, cache=None, resume=False):
     assert distance("abc", "ac") == 1 and distance("кот", "код") == 1
     assert distance(tokens("Я вижу ёжика!"), tokens("Я вижу ежика")) == 0
     verified = (
-        ("test.tsv", 735258, "cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6"),
-        ("audio/test.tar.gz", 433142634, "8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1"),
+        (
+            "test.tsv",
+            735258,
+            "cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6",
+        ),
+        (
+            "audio/test.tar.gz",
+            433142634,
+            "8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1",
+        ),
     )
     with fetch(*verified[0], cache) as table:
         rows = [line.split("\t") for line in table.read().decode().splitlines()]
@@ -110,8 +118,7 @@ def run(root, giga=False, cache=None, resume=False):
         name = "giga-partial.txt" if giga else "vosk-partial.txt"
         lines = (Path(__file__).parent / "diagnostics" / name).read_text().splitlines()
         if lines[:2] != [
-            f"Verified {path} {size} {digest}"
-            for path, size, digest in verified
+            f"Verified {path} {size} {digest}" for path, size, digest in verified
         ]:
             raise ValueError("Different corpus in checkpoint")
         fields = lines[-1].split()
@@ -130,7 +137,9 @@ def run(root, giga=False, cache=None, resume=False):
                 n += 1
                 frames += length
                 words += len(tokens(text))
-                if n == skip and (words != target_words or f"{frames / 16000:.2f}" != fields[3]):
+                if n == skip and (
+                    words != target_words or f"{frames / 16000:.2f}" != fields[3]
+                ):
                     raise ValueError("Different checkpoint boundary")
                 continue
             with tar.extractfile(member) as stream:
@@ -167,6 +176,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--giga", action="store_true")
-    parser.add_argument("--cache", type=Path, help="Directory with test.tsv and test.tar.gz")
-    parser.add_argument("--resume", action="store_true", help="Include archived partial counts")
+    parser.add_argument(
+        "--cache", type=Path, help="Directory with test.tsv and test.tar.gz"
+    )
+    parser.add_argument(
+        "--resume", action="store_true", help="Include archived partial counts"
+    )
     run(**vars(parser.parse_args()))

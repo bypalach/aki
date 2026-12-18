@@ -13,7 +13,7 @@ def verify(rec, audio, root):
     path = Path(root) / "Длинная запись.wav"
     # Repeat a command-like synthetic phrase once per 20 s, across many windows.
     pcm = np.zeros(20 * 16000, dtype="<i2")
-    pcm[:len(audio)] = np.rint(32767 * np.clip(audio, -1, 1)).astype("<i2")
+    pcm[: len(audio)] = np.rint(32767 * np.clip(audio, -1, 1)).astype("<i2")
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         for _ in range(15):
@@ -30,9 +30,12 @@ def verify(rec, audio, root):
 
     positions = []
     text = rec.transcribe(path, progress=lambda n, total: positions.append(n))
-    if (not positions or positions[-1] != 300 * 16000
-            or positions != sorted(set(positions))
-            or text.casefold().count("погод") < 14):
+    if (
+        not positions
+        or positions[-1] != 300 * 16000
+        or positions != sorted(set(positions))
+        or text.casefold().count("погод") < 14
+    ):
         raise RuntimeError("Incomplete 5 minute WAV transcription")
     document = save_document(Path(root) / "Documents", "Проверка", text)
     if document.read_text(encoding="utf-8") != text:
