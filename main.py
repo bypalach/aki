@@ -190,6 +190,8 @@ def smoke(app, output, models=None):
             document = Path(sys.argv[sys.argv.index("--check-document") + 1])
             sample = read_document(document)
             log(f"OK document / {document.suffix} / {len(sample)} characters")
+        if "--check-long-wav" in sys.argv and "--check-giga" not in sys.argv:
+            raise ValueError("--check-long-wav requires --check-giga")
         archive_options = ("--check-voice-pack", "--check-giga", "--check-gguf")
         if any(flag in sys.argv for flag in archive_options):
             import time
@@ -307,6 +309,11 @@ def smoke(app, output, models=None):
                 if not ("браузер" in text.casefold() and "погод" in text.casefold()):
                     raise RuntimeError("Unexpected dictation: " + text)
                 editor.reject()
+                if "--check-long-wav" in sys.argv:
+                    from checks.long_wav import verify
+
+                    verify(w.transcripts.rec, audio, db.root)
+                    log("OK GigaAM / 300 s WAV / cancel / UTF-8 TXT")
                 if (
                     before != (w.entry.text(), w.dialog.toPlainText(), db.rows("alarm"))
                     or w.busy

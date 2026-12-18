@@ -222,3 +222,27 @@ def test_local_archive_selects_model_only_after_click(
     w.use_model.click()
     assert w.db.get("transcriber") == GIGA and w.use_model.isHidden()
     assert w.engine.ai.model is None and w.transcripts.rec.model is None
+
+
+def test_narrow_wav_draft_and_selection(window, qtbot, monkeypatch):
+    w = window
+    w.resize(740, 470)
+    w.navigate(9)
+    qtbot.waitUntil(lambda: w.stack.currentWidget().horizontalScrollBar().maximum() == 0)
+    w.navigate(1)
+    w.engine.run = Mock()
+    w.voice.rec.transcribe = Mock(return_value="поставь таймер на час\nвторая строка")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: ("Запись.wav", ""))
+    w.transcripts.wav.click()
+    qtbot.waitUntil(lambda: w.findChild(Draft) is not None)
+    d = w.findChild(Draft)
+    assert d.width() <= 740 and d.height() <= 470
+    for button in (d.to_entry, d.save_button, d.discard):
+        assert button.isVisible() and d.rect().contains(button.mapTo(d, button.rect().center()))
+    cursor = d.editor.textCursor()
+    cursor.select(cursor.SelectionType.LineUnderCursor)
+    d.editor.setTextCursor(cursor)
+    d.to_entry.click()
+    assert w.entry.text() == "поставь таймер на час"
+    w.engine.run.assert_not_called()
+    assert not w.db.rows("alarm") and not w.engine.desktop.mock_calls

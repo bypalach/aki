@@ -16,6 +16,13 @@ Invoke-Checked $Python @("-m","venv",".venv-build")
 $Py = Join-Path $Root ".venv-build\Scripts\python.exe"
 Invoke-Checked $Py @("-m","pip","install","--upgrade","pip")
 Invoke-Checked $Py @("-m","pip","install","-r","requirements-win311.txt")
+if ($env:RUNNER_ENVIRONMENT -eq "github-hosted" -and -not $env:AKI_BROWSER) {
+    $env:AKI_BROWSER = Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"
+    if (-not (Test-Path -LiteralPath $env:AKI_BROWSER)) { throw "Chrome missing on runner" }
+}
+if ($env:AKI_BROWSER) {
+    Invoke-Checked $Py @("-m","pip","install","playwright==1.66.1")
+}
 Invoke-Checked $Py @("-m","pip","check")
 $env:QT_QPA_PLATFORM = "offscreen"
 Invoke-Checked $Py @("-m","pytest","-q")

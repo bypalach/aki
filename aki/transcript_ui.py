@@ -64,6 +64,8 @@ class Draft(QDialog):
         layout.addWidget(self.editor, 1)
         self.to_entry = button("В строку ввода", self.transfer, "action")
         self.save_button = button("Сохранить TXT", self.save)
+        self.save_button.setToolTip("Создать новый файл UTF-8 в папке Documents AKI. Существующие файлы сохранятся.")
+        self.to_entry.setToolTip("Перенести выделенный фрагмент или весь текст без отправки")
         self.discard = button("Закрыть", self.reject)
         for b in (self.to_entry, self.save_button, self.discard):
             b.setAutoDefault(False)
@@ -120,6 +122,7 @@ class Transcripts:
             "Записать одну фразу в черновик без выполнения команды"
         )
         self.wav = button("Открыть WAV", self.pick, "chip")
+        self.wav.setToolTip("WAV PCM16, моно или стерео, 8–96 кГц. Результат откроется в черновике. Для отмены нажмите «Стоп».")
         self.info = label("", "muted", True)
         self.info.hide()
         w.pages[1].addWidget(self.info)
