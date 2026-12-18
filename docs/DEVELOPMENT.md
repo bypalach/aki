@@ -6,11 +6,12 @@
 |---|---|
 | main.py | Точка входа, блокировка второго экземпляра, самопроверка |
 | aki/assistant.py, core.py | Сборка реестра, активация, сопоставление, проверка источника и подтверждения |
-| storage.py, memory.py | SQLite с WAL, настройки, журнал и явная память |
+| storage.py, memory.py, conversation.py | SQLite с WAL, настройки, журнал, явная память и защищённый контекст |
 | voice.py, profile.py, russian.py | Поток PCM, Silero VAD через Sherpa-ONNX, Vosk, проверка диктора, нормализация чисел и синтез |
 | intelligence.py, vision.py, models.py | Ленивый llama.cpp, структурированные предложения, анализ изображений, каталог файлов и SHA-256 |
 | basic.py, windows.py, control.py, files.py | Быстрые навыки, системные адаптеры, ограниченные операции с документами |
-| productivity.py, web.py, hardware.py | Планировщик, вычисления, запросы к указанным сервисам, диагностика |
+| productivity.py, planning.py | Задачи, напоминания, разбор времени словами, календарь и вычисления |
+| web.py, hardware.py, windows_info.py | Запросы к указанным сервисам, диагностика и сведения об оборудовании |
 | scenarios.py, hotkeys.py | Редактор, проверка JSON, исполнение и RegisterHotKey |
 | ui.py, art.py, onboarding.py | Qt Widgets, рисование, анимация, мастер, трей и окно поверх остальных |
 | mobile.py, phone.html | FastAPI, Uvicorn, TLS, сопряжение, мобильная страница без CDN |
@@ -59,6 +60,32 @@ print(engine.run("Аки, какой день недели?"))
 - Тестовая сборка в этой сессии выполнена Windows-версиями PyInstaller и ISCC через Wine, отдельно от PowerShell-сценария. Перед выпуском для повседневного использования повторите на чистой Windows 11. Контрольный список — в PROGRESS.md.
 - Для ручного обновления после проверки исходников версия меняется одновременно в aki/__init__.py, pyproject.toml, installer/installer.iss и CHANGELOG.md. Рабочий процесс не публикует releases и не меняет содержимое репозитория.
 
+## Проверки на реальном движке
+
+После установки зависимостей и загрузки нужных моделей запускать из корня распакованных исходников. Эти проверки используют временные каталоги и безопасный исполнитель. Голосовой тест регистрирует синтетический голос в отдельном профиле и не записывает микрофон. Переменная PYTHONUTF8 позволяет сохранять русскоязычный вывод при перенаправлении в файл.
+
+~~~powershell
+$env:PYTHONUTF8 = "1"
+$Py = ".\.venv\Scripts\python.exe"
+$Models = "$env:LOCALAPPDATA\AKI\models"
+& $Py -m checks.voice_pipeline $Models --phone
+& $Py -m checks.llm_pipeline $Models "Qwen3 1.7B"
+& $Py -m checks.vision_pipeline $Models
+& $Py -m checks.windows_launch .\dist\AKI\AKI.exe --capture .\launch.png
+~~~
+
+Для 4B и 8B замените в строке проверки LLM название модели, например на «Qwen3 4B». Визуальная проверка обрабатывает копию docs/home.png и печатает короткое описание, корректность которого нужно оценить отдельно. Для проверки запуска нужен собранный EXE и интерактивный рабочий стол. Тест дважды открывает собственное окно на временной папке данных, закрывает его и проверяет содержимое базы и освобождение блокировки.
+
+Дополнительные ключи EXE для полной самопроверки можно комбинировать. Сценарий ниже требует четыре голосовые модели и Qwen3 1.7B. Без них оставьте только --self-test и --check-panel. Панель работает на временном порту 127.0.0.1. Проверяются TLS, сопряжение и вычисление. В этих тестах не отключается проверка сертификата.
+
+~~~powershell
+$Report = Join-Path $env:TEMP "aki-test.txt"
+$ArgsForAKI = '--self-test "{0}" --check-panel --check-models "{1}" --check-llm "{1}"' -f $Report, $Models
+$Run = Start-Process .\dist\AKI\AKI.exe -ArgumentList $ArgsForAKI -PassThru -Wait
+Get-Content $Report -Encoding UTF8
+if ($Run.ExitCode -ne 0) { throw "AKI self-test failed" }
+~~~
+
 ## Реализации и лицензии моделей
 
 Исходные URL, точные размеры, версии и хеши перечислены в aki/models.py. Перед открытием pickle Silero проверяется закреплённый SHA-256. Сторонний PyTorch-пакет может выполнять код. Не заменяйте контрольные суммы без проверки происхождения.
@@ -68,7 +95,7 @@ print(engine.run("Аки, какой день недели?"))
 | [Vosk](https://alphacephei.com/vosk/models), [пример диктора](https://github.com/alphacep/vosk-api/blob/master/python/example/test_speaker.py) | small-ru-0.22 и spk-0.4 под Apache-2.0. Один речевой декодер выдаёт слова с уверенностью и x-вектор. Короткие реплики менее надёжны |
 | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Silero VAD](https://github.com/snakers4/silero-vad) | Запуск ONNX VAD на CPU с частотой 16 кГц, веса MIT |
 | [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц, CC BY-NC 4.0. Личное некоммерческое применение |
-| [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF), [4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF), [8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) | Мультиязычные GGUF под Apache-2.0. На 1.7B проверен русский запрос на перевод. Возможны фактические ошибки |
+| [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF), [4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF), [8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) | Мультиязычные GGUF под Apache-2.0. На всех трёх размерах проверены русский запрос на перевод и разбор действия. Возможны фактические ошибки |
 | [Qwen2.5-VL](https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF) | Экспериментальный визуальный анализ, Apache-2.0 по карточке модели |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | Локальный вывод через Python-интерфейс. Без сервера чата и внешних ключей |
 
