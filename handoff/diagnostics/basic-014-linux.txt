@@ -3,5 +3,6 @@ OK Qt / SQLite / router / timer
 OK Vosk / Sherpa / llama.cpp / FastAPI
 OK HTTPS / pairing / command
 OK HTTPS / cancel scenario / revoke phone
+OK document / .pdf / 4387 characters
 OK torch 2.10.0+cpu
 PASS

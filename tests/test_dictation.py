@@ -98,7 +98,11 @@ def test_save_refuses_overwrite_and_paths(tmp_path):
 
 
 @pytest.fixture
-def window(qtbot, tmp_path):
+def window(qtbot, tmp_path, qapp):
+    from aki.art import STYLE
+
+    qapp.setStyle("Fusion")
+    qapp.setStyleSheet(STYLE)
     w = Window(Store(tmp_path / "тест"), boot=False)
     qtbot.addWidget(w)
     w.engine.desktop = Mock()
@@ -228,9 +232,19 @@ def test_narrow_wav_draft_and_selection(window, qtbot, monkeypatch):
     w = window
     w.resize(740, 470)
     w.navigate(9)
-    qtbot.waitUntil(
-        lambda: w.stack.currentWidget().horizontalScrollBar().maximum() == 0
-    )
+    area = w.stack.currentWidget()
+
+    def fits():
+        assert area.horizontalScrollBar().maximum() == 0, (
+            area.viewport().width(),
+            area.widget().minimumSizeHint().width(),
+            [
+                item.minimumSize().width()
+                for item in (w.pages[9].itemAt(i) for i in range(w.pages[9].count()))
+            ],
+        )
+
+    qtbot.waitUntil(fits)
     w.navigate(1)
     w.engine.run = Mock()
     w.voice.rec.transcribe = Mock(return_value="поставь таймер на час\nвторая строка")

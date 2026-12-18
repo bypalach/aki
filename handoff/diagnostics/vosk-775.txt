@@ -1,0 +1,12 @@
+Verified test.tsv 735258 cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6
+Verified audio/test.tar.gz 433142634 8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1
+Recognizer
+Resuming vosk-partial.txt Clips 450 seconds 5204.64 words 8713 edits 1831 WER 21.01% exact 32 empty 0 text prefixes ref 0 decoded 0 elapsed 1020.53
+Clips 500 seconds 5785.08 words 9653 edits 2017 WER 20.90% exact 38 empty 0 text prefixes ref 0 decoded 0 elapsed 131.00
+Clips 550 seconds 6383.10 words 10666 edits 2227 WER 20.88% exact 42 empty 0 text prefixes ref 0 decoded 0 elapsed 226.77
+Clips 600 seconds 6980.70 words 11694 edits 2460 WER 21.04% exact 48 empty 0 text prefixes ref 0 decoded 0 elapsed 331.29
+Clips 650 seconds 7525.20 words 12635 edits 2607 WER 20.63% exact 54 empty 0 text prefixes ref 0 decoded 0 elapsed 403.99
+Clips 700 seconds 8106.00 words 13637 edits 2830 WER 20.75% exact 54 empty 0 text prefixes ref 0 decoded 0 elapsed 486.15
+Clips 750 seconds 8725.08 words 14655 edits 3036 WER 20.72% exact 60 empty 0 text prefixes ref 0 decoded 0 elapsed 569.69
+Clips 775 seconds 8993.82 words 15098 edits 3124 WER 20.69% exact 65 empty 0 text prefixes ref 0 decoded 0 elapsed 607.16
+PASS complete FLEURS ru_ru test split, only file transcription

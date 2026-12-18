@@ -900,7 +900,7 @@ class Window(QMainWindow):
                     save(text or default)
 
             w.editingFinished.connect(commit)
-        self.pages[idx].addWidget(row(label(title), None, w))
+        self.pages[idx].addWidget(row(label(title, wrap=idx == 9), None, w))
         return w
 
     def commands_page(self):
@@ -1481,9 +1481,9 @@ class Window(QMainWindow):
             self.model_buttons[key] = b
             l.addWidget(
                 row(
-                    label(model_labels.get(key, key)),
+                    label(model_labels.get(key, key), wrap=True),
                     None,
-                    label(f"{size} МБ  •  {m.license}", "muted"),
+                    label(f"{size} МБ  •  {m.license}", "muted", True),
                     b,
                 )
             )
