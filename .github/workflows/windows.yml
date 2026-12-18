@@ -36,6 +36,24 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This check needs a disposable GitHub-hosted Windows runner.' }
           .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account
+      - name: Save local build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: AKI-Windows-x64
+          path: |
+            dist/AKI-portable-x64.zip
+            dist/AKI-source.zip
+            dist/AKI-Check.ps1
+            dist/SHA256SUMS.txt
+            dist/AKI-Setup.exe
+            dist/AKI-Setup.exe.sha256
+            dist/diagnostics.*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify frozen offline speech and long WAV
+        if: inputs.acceptance
+        shell: pwsh
+        run: .\.venv-build\Scripts\python.exe -m checks.windows_speech
       - name: Check out the 0.1.3 baseline
         if: inputs.acceptance
         uses: actions/checkout@v4
@@ -61,21 +79,3 @@ jobs:
               if ($LASTEXITCODE) { throw 'Baseline setup failed' }
           } finally { Pop-Location }
           & $Py -m checks.windows_installer --disposable-account --previous baseline
-      - name: Verify frozen offline speech and long WAV
-        if: inputs.acceptance
-        shell: pwsh
-        run: .\.venv-build\Scripts\python.exe -m checks.windows_speech
-      - name: Save local build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: AKI-Windows-x64
-          path: |
-            dist/AKI-portable-x64.zip
-            dist/AKI-source.zip
-            dist/AKI-Check.ps1
-            dist/SHA256SUMS.txt
-            dist/AKI-Setup.exe
-            dist/AKI-Setup.exe.sha256
-            dist/diagnostics.*
-          if-no-files-found: error
-          retention-days: 7
