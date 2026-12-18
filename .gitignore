@@ -12,3 +12,14 @@ dist/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+# Keep owner data, sample audio and partial downloads out of version control
+*.dpapi
+*.part
+*.wav
+*.pfx
+*.key
+.env
+.env.*
+/AKI-models/
+/models/
+/Documents/

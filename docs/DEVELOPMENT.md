@@ -8,8 +8,10 @@
 | aki/assistant.py, core.py | Сборка реестра, активация, сопоставление, проверка источника и подтверждения |
 | storage.py, memory.py, conversation.py | SQLite с WAL, настройки, журнал, явная память и защищённый контекст |
 | voice.py, profile.py, russian.py | Поток PCM, Silero VAD через Sherpa-ONNX, Vosk, проверка диктора, нормализация чисел и синтез |
-| intelligence.py, vision.py, models.py | Ленивый llama.cpp, структурированные предложения, анализ изображений, каталог файлов и SHA-256 |
+| intelligence.py, vision.py, models.py, speech_pack.py | Ленивый llama.cpp, структурированные предложения, анализ изображений, каталог файлов и SHA-256 |
 | basic.py, windows.py, control.py, files.py | Быстрые навыки, системные адаптеры, ограниченные операции с документами |
+| documents.py | Чтение TXT, MD и CSV. Ограничение времени и памяти дочернего процесса для PDF и DOCX |
+| mail.py | Адресная книга и настройки SMTP под защитой DPAPI, подготовка точного текста для подтверждения, отправка через TLS |
 | productivity.py, planning.py | Задачи, напоминания, разбор времени словами, календарь и вычисления |
 | web.py, hardware.py, windows_info.py | Запросы к указанным сервисам, диагностика и сведения об оборудовании |
 | scenarios.py, hotkeys.py | Редактор, проверка JSON, исполнение и RegisterHotKey |
@@ -18,7 +20,7 @@
 | updates.py | GitHub Releases, проверка целостности, ручной выбор версии |
 | installer/, .github/workflows/ | Иконка, PyInstaller, Inno Setup, ручной CI |
 
-Обработка модели, микрофона, синтеза, загрузок и запросов выполняется вне потока GUI. Сигналы Qt возвращают результаты в основной поток. Команды сериализуются под RLock. Сервер возвращает конфликт, если исполнитель занят. Результат внешнего источника остаётся текстом. Для хранения профиля используются Windows DPAPI и атомарная замена файла. Журнал хранит тип операции и исход.
+Манифест AKI.exe задаёт UTF-8 и запуск от обычного пользователя. В окружениях со старой кодовой страницей Vosk получает проверенный короткий путь. PyTorch читает файл синтеза из уже открытого и проверенного потока. Обработка модели, микрофона, синтеза, загрузок и запросов выполняется вне потока GUI. Сигналы Qt возвращают результаты в основной поток. Команды сериализуются под RLock. Сервер возвращает конфликт, если исполнитель занят. Результат внешнего источника остаётся текстом. Для хранения профиля используются Windows DPAPI и атомарная замена файла. Журнал хранит тип операции и исход.
 
 ## Добавление навыка
 
@@ -50,7 +52,7 @@ engine = create(Store(), plugins=(my_skill,))
 print(engine.run("Аки, какой день недели?"))
 ```
 
-По умолчанию подтверждение без подключённого интерфейса отклоняется. Для реальных операций явно выберите уровень и возможность вызова с телефона. Регулярные выражения проверяются через fullmatch. При расширении разрешений сценариев изменяется отдельный список ALLOWED с обязательными тестами. Любой сторонний код в процессе имеет права текущего пользователя.
+По умолчанию подтверждение без подключённого интерфейса отклоняется. Для реальных операций явно выберите уровень и возможность вызова с телефона. Регулярные выражения проверяются через fullmatch. Обработчик запуска по псевдониму проверяется последним. Для навыка уровня 2 или 3 можно задать функцию prepare. Она получает совпадение и возвращает пару из текста подтверждения и зафиксированного аргумента будущего действия. Без согласия в интерфейсе исполнитель не вызывается. Функция подготовки не должна вызывать сеть или менять состояние компьютера. При расширении разрешений сценариев изменяется отдельный список ALLOWED с обязательными тестами. Любой сторонний код в процессе имеет права текущего пользователя.
 
 ## Проверки и воспроизводимость
 
@@ -68,19 +70,30 @@ print(engine.run("Аки, какой день недели?"))
 $env:PYTHONUTF8 = "1"
 $Py = ".\.venv\Scripts\python.exe"
 $Models = "$env:LOCALAPPDATA\AKI\models"
+& $Py -m checks.offline_pipeline
 & $Py -m checks.voice_pipeline $Models --phone
+& $Py -m checks.wake_pipeline $Models
+& $Py -m checks.documents_pipeline --models $Models
 & $Py -m checks.llm_pipeline $Models "Qwen3 1.7B"
 & $Py -m checks.vision_pipeline $Models
 & $Py -m checks.windows_launch .\dist\AKI\AKI.exe --capture .\launch.png
 ~~~
 
+Проверка offline_pipeline отключает DNS и попытки исходящих подключений через аудит Python в отдельном запуске. В неё можно передать --archive с путём к AKI-voice-ru.zip и --llm с путём к папке Qwen3 1.7B. Эти параметры включат реальные модели. Аудит не заменяет физическое отключение сети. Для оценки имени wake_pipeline использует пять синтезированных голосов, 80 обращений и 110 контрольных фраз. Публикуемые числа разделяют срабатывание имени, допуск по профилю и уверенности, а также совпадение одиночного намерения. Команды не исполняются. В documents_pipeline без аргументов проверяется извлечение текста из обеих страниц инструкции, параметр --models дополнительно включает сводку.
+
 Для 4B и 8B замените в строке проверки LLM название модели, например на «Qwen3 4B». Визуальная проверка обрабатывает копию docs/home.png и печатает короткое описание, корректность которого нужно оценить отдельно. Для проверки запуска нужен собранный EXE и интерактивный рабочий стол. Тест дважды открывает собственное окно на временной папке данных, закрывает его и проверяет содержимое базы и освобождение блокировки.
+
+Для самостоятельной сборки дополнительного архива речи нужны установленные четыре голосовые модели. Запустите команду ниже из корня проекта. Скрипт сверяет SHA-256 каждого веса до архивации, проверяет ZIP, устанавливает его во временный каталог и сверяет распакованные файлы. В основной установщик архив не входит.
+
+~~~powershell
+& $Py installer/voice_pack.py $Models
+~~~
 
 Дополнительные ключи EXE для полной самопроверки можно комбинировать. Сценарий ниже требует четыре голосовые модели и Qwen3 1.7B. Без них оставьте только --self-test и --check-panel. Панель работает на временном порту 127.0.0.1. Проверяются TLS, сопряжение и вычисление. В этих тестах не отключается проверка сертификата.
 
 ~~~powershell
 $Report = Join-Path $env:TEMP "aki-test.txt"
-$ArgsForAKI = '--self-test "{0}" --check-panel --check-models "{1}" --check-llm "{1}"' -f $Report, $Models
+$ArgsForAKI = '--self-test "{0}" --check-panel --check-models "{1}" --check-llm "{1}" --check-document "{2}"' -f $Report, $Models, (Resolve-Path .\docs\AKI-guide-ru.pdf)
 $Run = Start-Process .\dist\AKI\AKI.exe -ArgumentList $ArgsForAKI -PassThru -Wait
 Get-Content $Report -Encoding UTF8
 if ($Run.ExitCode -ne 0) { throw "AKI self-test failed" }
@@ -94,9 +107,11 @@ if ($Run.ExitCode -ne 0) { throw "AKI self-test failed" }
 |---|---|
 | [Vosk](https://alphacephei.com/vosk/models), [пример диктора](https://github.com/alphacep/vosk-api/blob/master/python/example/test_speaker.py) | small-ru-0.22 и spk-0.4 под Apache-2.0. Один речевой декодер выдаёт слова с уверенностью и x-вектор. Короткие реплики менее надёжны |
 | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Silero VAD](https://github.com/snakers4/silero-vad) | Запуск ONNX VAD на CPU с частотой 16 кГц, веса MIT |
-| [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц, В описании указана CC BY-NC, [полный текст лицензии](https://github.com/snakers4/silero-models/blob/master/LICENSE) содержит условие ShareAlike. Учтена CC BY-NC-SA 4.0. Только некоммерческое применение |
+| [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц. В описании указана CC BY-NC, [полный текст лицензии](https://github.com/snakers4/silero-models/blob/master/LICENSE) содержит условие ShareAlike. Учтена CC BY-NC-SA 4.0. Только некоммерческое применение |
 | [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF), [4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF), [8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) | Мультиязычные GGUF под Apache-2.0. На всех трёх размерах проверены русский запрос на перевод и разбор действия. Возможны фактические ошибки |
 | [Qwen2.5-VL](https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF) | Экспериментальный визуальный анализ, Apache-2.0 по карточке модели |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | Локальный вывод через Python-интерфейс. Без сервера чата и внешних ключей |
+
+Для извлечения текста PDF используется [pypdf](https://github.com/py-pdf/pypdf) 7.4.1 с лицензией BSD-3-Clause. DOCX разбирается напрямую через defusedxml без запуска Office. Для почты используется [SMTP_SSL из стандартной библиотеки Python](https://docs.python.org/3.11/library/smtplib.html) с обязательной проверкой сертификата.
 
 Для проверки API использовались Context7, код официальных репозиториев GitHub и непосредственно установленные пакеты. Полезные ссылки — [Qt for Python](https://doc.qt.io/qtforpython-6/), [pycaw](https://github.com/AndreMiras/pycaw), [FastAPI](https://fastapi.tiangolo.com/), [PyInstaller](https://pyinstaller.org/), [Inno Setup](https://github.com/jrsoftware/issrc), [GitHub Releases](https://docs.github.com/en/rest/releases/releases). Официальные API данных — [Open-Meteo](https://open-meteo.com/), [MediaWiki](https://www.mediawiki.org/wiki/API:Main_page), [Home Assistant](https://developers.home-assistant.io/docs/api/rest/).
