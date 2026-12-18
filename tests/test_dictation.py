@@ -264,3 +264,98 @@ def test_narrow_wav_draft_and_selection(window, qtbot, monkeypatch):
     assert w.entry.text() == "поставь таймер на час"
     w.engine.run.assert_not_called()
     assert not w.db.rows("alarm") and not w.engine.desktop.mock_calls
+
+
+def test_hotkey_cannot_replace_pending_or_visible_dictation(window, qtbot, monkeypatch):
+    w = window
+    w.db.set("transcriber", GIGA)
+    monkeypatch.setattr("aki.transcript_ui.valid", lambda *a: True)
+    monkeypatch.setattr("aki.ui.valid", lambda *a: True)
+    w.profile.path.touch()
+    w.voice.speaker_model = Mock(return_value="Диктор")
+    w.profile.verify_speaker = Mock()
+    w.voice.start = Mock()
+    w.submit = Mock()
+    entered, release = threading.Event(), threading.Event()
+
+    def recognize(x, cancel):
+        entered.set()
+        release.wait(5)
+        return "Аки, поставь таймер на минуту."
+
+    w.transcripts.rec.text = recognize
+    w.heard("draft", np.ones(16000, dtype="f"), {})
+    w.event_received("mic", "off")
+    try:
+        qtbot.waitUntil(entered.is_set)
+        w.hotkey()
+        w.voice.start.assert_not_called()
+        w.mic_button.click()
+        w.voice.start.assert_not_called()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: w.findChild(Draft) is not None)
+    draft = w.findChild(Draft)
+    w.hotkey()
+    w.voice.start.assert_not_called()
+    assert draft.isVisible()
+    assert not w.dialog.toPlainText() and not w.entry.text()
+    draft.reject()
+    w.hotkey()
+    w.voice.start.assert_called_once_with("once")
+    w.submit.assert_not_called()
+
+
+def test_old_command_is_dropped_when_capture_changes(window, qtbot):
+    w = window
+    w.profile.authorize = Mock(return_value="поставь таймер на минуту")
+    w.submit = Mock()
+    w.heard("once", None, {})
+    w.voice.mute()
+    w.voice.cancel = threading.Event()
+    w.db.set("hard_mute", False)
+    delivered = threading.Event()
+    w.bus.post.emit(delivered.set)
+    qtbot.waitUntil(delivered.is_set)
+    w.submit.assert_not_called()
+
+
+def test_saved_draft_stays_on_narrow_screen(window, qtbot, monkeypatch):
+    w = window
+    w.resize(740, 470)
+    d = Draft(w, "Проверка длинного имени", "Vosk")
+    d.open()
+    name = "Д" * 107 + ".TXT"
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: (name, True))
+    d.save_button.click()
+    qtbot.waitUntil(lambda: d.help.text().startswith("Сохранено"))
+    assert [p.name for p in (w.db.root / "Documents").iterdir()] == [name]
+    assert d.minimumSizeHint().width() <= w.width()
+    assert d.help.toolTip() == str(w.db.root / "Documents" / name)
+    d.reject()
+
+
+@pytest.mark.parametrize("mode", ["starting", "draft"])
+def test_file_picker_cannot_compete_with_live_dictation(window, monkeypatch, mode):
+    w = window
+    w.event_received("mic", mode)
+    choose = Mock(return_value=("", ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", choose)
+    w.transcripts.wav.click()
+    choose.assert_not_called()
+    assert "завершите запись" in w.notice.text()
+    w.event_received("mic", "off")
+    w.transcripts.wav.click()
+    choose.assert_called_once()
+
+
+def test_editing_a_wav_never_opens_manual_command_window(window):
+    w = window
+    w.event_received("mic", "continuous")
+    d = Draft(w, "поставь таймер", "Vosk")
+    d.open()
+    w.hotkey()
+    assert w.voice.manual_until == 0
+    d.reject()
+    w.hotkey()
+    assert w.voice.manual_until > 0

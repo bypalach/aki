@@ -22,10 +22,13 @@ KEY = "transcriber"
 
 def save_document(root, name, text):
     """Save only on request. Never overwrite another document."""
-    name = name.strip().removesuffix(".txt").strip()
+    name = name.strip()
+    suffix = ".txt"
+    if name.lower().endswith(suffix):
+        name, suffix = name[:-4].strip(), name[-4:]
     if not name:
         raise ValueError("Укажите имя файла.")
-    path = target(root, name + ".txt")
+    path = target(root, name + suffix)
     try:
         out = path.open("x", encoding="utf-8")
     except FileExistsError as exc:
@@ -77,6 +80,7 @@ class Draft(QDialog):
         self.editor.setFocus()
 
     def transfer(self):
+        self.help.setToolTip("")
         w = self.parentWidget()
         selection = self.editor.textCursor().selectedText()
         text = " ".join((selection or self.editor.toPlainText()).split())
@@ -95,6 +99,7 @@ class Draft(QDialog):
         w.entry.setFocus()
 
     def save(self):
+        self.help.setToolTip("")
         text = self.editor.toPlainText()
         if not text.strip():
             self.help.setText("Сначала введите текст.")
@@ -109,7 +114,13 @@ class Draft(QDialog):
             return
         try:
             path = save_document(self.parentWidget().db.root / "Documents", name, text)
-            self.help.setText("Сохранено • " + str(path))
+            prefix = "Сохранено • "
+            metrics = self.help.fontMetrics()
+            available = self.editor.width() - metrics.horizontalAdvance(prefix)
+            self.help.setText(
+                prefix + metrics.elidedText(str(path), Qt.ElideMiddle, available)
+            )
+            self.help.setToolTip(str(path))
         except (ValueError, OSError) as exc:
             self.help.setText(str(exc))
 
@@ -121,6 +132,7 @@ class Transcripts:
         self.w = w
         self.rec = Dictation(w.voice.root)
         self.cancel = None
+        self.mic_ticket = None
         self.mic_button = button("Диктовать", self.mic, "chip", 6)
         self.mic_button.setToolTip(
             "Записать одну фразу в черновик без выполнения команды"
@@ -181,6 +193,10 @@ class Transcripts:
             self._run(ticket=ticket, samples=x, basic=result.get("text", ""))
 
     def pick(self):
+        if self.w.microphone in ("draft", "starting"):
+            return self.w.error(
+                "Перед открытием WAV завершите запись или нажмите «Стоп»."
+            )
         if not self.ready():
             return
         path = QFileDialog.getOpenFileName(
@@ -194,6 +210,7 @@ class Transcripts:
         model = self.selected()
         token = threading.Event()
         self.cancel = token
+        self.mic_ticket = ticket
         self.mic_button.setEnabled(False)
         self.wav.setEnabled(False)
         w.navigate(1)
@@ -225,6 +242,7 @@ class Transcripts:
 
         def finish(text, error=None):
             self.cancel = None
+            self.mic_ticket = None
             self.mic_button.setEnabled(True)
             self.wav.setEnabled(True)
             self.info.hide()

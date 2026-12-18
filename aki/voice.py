@@ -373,7 +373,9 @@ class Voice:
                         result = self.recognize(audio, mode)
                         if self.cancel.is_set():
                             break
-                        if (
+                        # Playback can start after VAD, while recognition runs.
+                        # Data-only captures must keep their original destination.
+                        if mode in ("once", "continuous") and (
                             overlap
                             or self.playing.is_set()
                             or time.monotonic() - self.last_speech < 0.4

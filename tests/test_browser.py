@@ -123,6 +123,19 @@ def test_phone_browser(tmp_path):
             page.click("#refresh")
             expect(page.locator("#answer")).to_contain_text("Связь с ПК потеряна")
             page.context.set_offline(False)
+            # A desktop revocation during recording must end the capture and
+            # require fresh pairing. No part of the second recording is sent.
+            page.click("#mic")
+            expect(page.locator("#cancel")).to_be_visible()
+            mobile.sessions.revoke()
+            page.click("#refresh")
+            expect(page.locator("#connect")).to_be_visible()
+            expect(page.locator("#mic")).to_have_text("Говорить")
+            assert len(seen) == 1 and not mobile.sessions.current()
+            page.fill("#pin", mobile.sessions.issue())
+            page.click("#pair button")
+            expect(page.locator("#stats")).to_contain_text("ЦП")
+            expect(page.locator("#stopCommand")).to_be_hidden()
             with page.expect_response(
                 lambda response: response.url.endswith("/logout")
             ):

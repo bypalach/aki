@@ -396,3 +396,34 @@ def test_no_round_up_at_speaker_threshold(tmp_path):
         with pytest.raises(ValueError, match="порог"):
             p.verify_speaker(dict(spk=a, spk_frames=450), levels.append)
     p.db.close()
+
+
+@pytest.mark.parametrize("mode", ["draft", "probe", "enroll", "continuous"])
+def test_playback_starting_during_recognition_keeps_non_command_modes(
+    tmp_path, monkeypatch, mode
+):
+    """A notification may start speaking after VAD, during slow recognition."""
+    import sys
+    from unittest.mock import MagicMock, Mock
+
+    device = MagicMock()
+    device.query_devices.return_value = {"default_samplerate": 16000}
+    stream = device.InputStream.return_value.__enter__.return_value
+    stream.read.side_effect = [(np.zeros((512, 1)), False), OSError("end")]
+    detector = MagicMock()
+    detector.empty.return_value = False
+    detector.front.samples = np.ones(16000, dtype="f")
+    monkeypatch.setitem(sys.modules, "sounddevice", device)
+    monkeypatch.setattr("aki.voice.vad", lambda _: detector)
+    heard = Mock()
+    voice = Voice(Store(tmp_path), Mock(), Mock(), heard)
+
+    def recognize(audio, source):
+        assert source == mode
+        voice.playing.set()
+        return {"text": "аки замолчи"}
+
+    voice.recognize = recognize
+    voice.listen(mode)
+    heard.assert_called_once()
+    assert heard.call_args.args[0] == ("interrupt" if mode == "continuous" else mode)

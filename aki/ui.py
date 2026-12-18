@@ -835,11 +835,11 @@ class Window(QMainWindow):
                 self.levels([0] * 32)
 
     def heard(self, mode, x, result):
+        ticket = self.voice.cancel
         try:
             if mode == "draft":
                 # Dictation has its own non-executing destination. Never pass
                 # the transcript to the router, even if it sounds imperative.
-                ticket = self.voice.cancel
                 if self.db.get("verify", True):
                     self.profile.verify_speaker(
                         result, lambda score: self.bus.event.emit("match", score)
@@ -872,7 +872,9 @@ class Window(QMainWindow):
                 self.bus.post.emit(
                     lambda: (
                         self.submit(cmd, "voice")
-                        if not self.db.get("hard_mute", False)
+                        if ticket is self.voice.cancel
+                        and not ticket.is_set()
+                        and not self.db.get("hard_mute", False)
                         else None
                     )
                 )
@@ -893,6 +895,8 @@ class Window(QMainWindow):
         )[index]
 
     def toggle_mic(self, mode="once"):
+        if self.transcripts.mic_ticket is not None:
+            return self.error("Дождитесь черновика или нажмите «Стоп» для отмены.")
         if (
             self.microphone != "off"
             or self.voice.capture
@@ -1452,6 +1456,12 @@ class Window(QMainWindow):
         )
 
     def hotkey(self):
+        # The OS shortcut is global even while a modal editor owns the keyboard.
+        if QApplication.activeModalWidget() is not None and self.microphone in (
+            "off",
+            "continuous",
+        ):
+            return
         if self.microphone == "continuous":
             self.voice.stop()
             self.voice.manual_until = time.monotonic() + 12
