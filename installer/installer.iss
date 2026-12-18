@@ -1,9 +1,12 @@
-#define Version "0.1.0"
+#define Version "0.1.1"
 [Setup]
 SetupArchitecture=x64
 AppId={{A3D90C3F-281E-40B8-B534-D57026836AE5}
 AppName=AKI
 AppVersion={#Version}
+VersionInfoVersion={#Version}.0
+VersionInfoProductName=AKI
+VersionInfoProductVersion={#Version}.0
 AppPublisher=AKI
 DefaultDirName={localappdata}\Programs\AKI
 DefaultGroupName=AKI

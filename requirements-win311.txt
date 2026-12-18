@@ -66,3 +66,8 @@ uvicorn==0.58.0
 vosk==0.3.45
 websockets==17.4
 WMI==1.5.1
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Media.Control==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231

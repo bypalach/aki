@@ -146,3 +146,68 @@ def test_hard_mute_blocks_record(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="отключён"):
         v.record(5)
     assert not sd.InputStream.called and not list(tmp_path.rglob("*.wav"))
+
+
+def test_probe_checks_owner_even_when_verification_disabled(tmp_path):
+    db = Store(tmp_path)
+    db.set("verify", False)
+    p = Profile(db)
+    v = np.eye(128, dtype="f")
+    p.load = lambda: v[0]
+    sample = np.full(60000, 0.1, dtype="f")
+    r = dict(
+        text="аки выключи компьютер", spk=v[0], spk_frames=370, result=[dict(conf=0.98)]
+    )
+    scores = []
+    text = p.probe(sample, r, scores.append)
+    assert scores == [100] and "Голос подтверждён" in text and "Имя услышано" in text
+    assert "выключи" not in text
+    rejected = p.probe(sample, r | dict(spk=v[1]), scores.append)
+    assert scores == [100, 0] and "не подтверждён" in rejected
+    absent = p.probe(
+        sample, r | dict(text="экран", spk_frames=10, result=[dict(conf=0.2)])
+    )
+    assert "длинную" in absent and "не распознано" in absent and "неуверенно" in absent
+    assert "перегружен" in p.probe(np.ones_like(sample), r)
+    assert "Слабый" in p.probe(np.zeros_like(sample), r)
+    assert "Не удалось" in p.probe(np.asarray([np.nan]), r)
+    assert not db.rows("event") and not db.rows("memory") and not db.rows("alarm")
+    db.close()
+
+
+def test_spoken_confidence_fails_closed(tmp_path):
+    p = Profile(Store(tmp_path))
+    p.db.set("verify", False)
+    for words in ([], [{}], [{"conf": 0.47}, {"conf": 1.0}], [{"conf": 0.76}]):
+        with pytest.raises(ValueError, match="Не уверен"):
+            p.authorize(dict(text="аки время", result=words))
+    p.db.close()
+
+
+def test_profile_retry_retains_two_samples_and_prior_profile(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from pathlib import Path
+
+    db = Store(tmp_path)
+    profile = Profile(db)
+    profile.path.write_bytes(b"old")
+    pcm = np.full(68000, 0.11, dtype="f")
+    r = dict(spk=np.ones(128), spk_frames=340)
+    fake = SimpleNamespace(CryptProtectData=lambda *a: b"protected")
+    monkeypatch.setitem(sys.modules, "win32crypt", fake)
+    assert profile.enroll(pcm, r) == 1
+    assert profile.enroll(pcm, r) == 2
+
+    def fail(*a):
+        raise PermissionError()
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "replace", fail)
+        with pytest.raises(PermissionError):
+            profile.enroll(pcm, r)
+    assert profile.path.read_bytes() == b"old" and len(profile.samples) == 2
+    assert not list(tmp_path.glob("*.tmp"))
+    assert profile.enroll(pcm, r) == 3 and not profile.samples
+    assert profile.path.read_bytes() == b"protected"
+    db.close()

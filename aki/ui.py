@@ -36,7 +36,14 @@ from .basic import safe_url, number
 from .voice import Voice
 from .profile import Profile
 from .hardware import discover, MODES, detailed
-from .models import CAT, SPEECH_PACK, valid, prepare_folder, install as download_model
+from .models import (
+    CAT,
+    SPEECH_PACK,
+    valid,
+    prepare_folder,
+    import_gguf,
+    install as download_model,
+)
 from .speech_pack import install_pack
 from .windows import scan
 
@@ -159,6 +166,7 @@ class Window(QMainWindow):
         self.engine.mute = self.hard_mute
         self.engine.capture_screen = self.capture_screen
         self.microphone = "off"
+        self.probe_pending = False
         self.audio = []
         self.hardware = {}
         self.floating = Floating(self.restore)
@@ -490,13 +498,13 @@ class Window(QMainWindow):
 
     def send(self):
         text = self.entry.text()
-        self.entry.clear()
-        self.submit(text)
+        if self.submit(text) is not False:
+            self.entry.clear()
 
     def stop_work(self):
         self.engine.cancel.set()
         self.voice.stop()
-        if self.microphone == "record":
+        if self.microphone in ("record", "probe", "enroll", "once", "starting"):
             self.hard_mute()
 
     def write_answer(self, answer, final):
@@ -524,19 +532,17 @@ class Window(QMainWindow):
     def submit(self, text, source="local"):
         if not text.strip():
             return
-        if clean(text) in ("замолчи", "аки замолчи", "аки, замолчи"):
+        immediate = clean(activate(text, True))
+        if immediate in ("замолчи", "тихо", "хватит говорить"):
             self.voice.stop()
             return
-        if clean(text) in (
-            "отключи микрофон",
-            "аки отключи микрофон",
-            "аки, отключи микрофон",
-        ):
+        if immediate in ("отключи микрофон", "выключи микрофон"):
             self.hard_mute()
             self.reply.setText("Микрофон отключён.")
             return
         if self.busy:
-            return self.error("Дождитесь завершения предыдущей команды.")
+            self.error("Дождитесь завершения предыдущей команды.")
+            return False
         if SECRET.search(text):
             return self.error("Не передавайте секреты помощнику.")
         self.voice.stop()
@@ -621,6 +627,12 @@ class Window(QMainWindow):
             self.error(value)
         elif key == "mic":
             self.microphone = value
+            self.probe_button.setEnabled(value == "off")
+            if value == "off" and self.probe_pending:
+                self.probe_pending = False
+                self.probe_info.setText(
+                    "Проверка завершена без результата. Попробуйте ещё раз."
+                )
             self.floating.mic = value
             self.floating.update()
             off = value == "off"
@@ -642,6 +654,9 @@ class Window(QMainWindow):
                 self.levels([0] * 32)
             if not self.busy:
                 self.set_state("Ожидание")
+        elif key == "probe":
+            self.probe_pending = False
+            self.probe_info.setText(value + " Команда не выполнялась.")
         elif key == "match":
             self.match_bar.setValue(max(0, value))
         elif key == "enroll":
@@ -658,6 +673,12 @@ class Window(QMainWindow):
 
     def heard(self, mode, x, result):
         try:
+            if mode == "probe":
+                report = self.profile.probe(
+                    x, result, lambda score: self.bus.event.emit("match", score)
+                )
+                self.bus.event.emit("probe", report)
+                return
             if mode == "enroll":
                 return self.bus.event.emit("enroll", self.profile.enroll(x, result))
             cmd = self.profile.authorize(
@@ -712,13 +733,20 @@ class Window(QMainWindow):
             return self.error("Нужны модели для микрофона • " + ", ".join(missing))
         if (
             mode != "enroll"
-            and self.db.get("verify", True)
+            and (mode == "probe" or self.db.get("verify", True))
             and not self.profile.path.is_file()
         ):
             self.navigate(6)
             self.stack.widget(6).ensureWidgetVisible(self.sample_info)
             return self.error("Для голосовых команд запишите три образца.")
-        self.db.set("hard_mute", False)
+        if mode not in ("probe", "enroll"):
+            self.db.set("hard_mute", False)
+        if mode == "probe":
+            self.probe_pending = True
+            self.match_bar.setValue(0)
+            self.probe_info.setText(
+                "Скажите «Аки, скажи сколько сейчас времени». Проверка без выполнения."
+            )
         self.event_received("mic", "starting")
         try:
             self.voice.start(mode)
@@ -1116,13 +1144,22 @@ class Window(QMainWindow):
             True,
         )
         l.addWidget(self.sample_info)
+        self.probe_button = button("Проверить голос", lambda: self.toggle_mic("probe"))
+        self.probe_button.setToolTip(
+            "Проверить одну фразу без выполнения команды и сохранения текста"
+        )
+        self.probe_info = label(
+            "Проверка голоса слушает одну фразу и не выполняет команду.", "muted", True
+        )
         l.addWidget(
             row(
                 button("Записать образец", lambda: self.toggle_mic("enroll"), "action"),
+                self.probe_button,
                 button("Удалить профиль", self.reset_profile),
                 None,
             )
         )
+        l.addWidget(self.probe_info)
         l.addWidget(label("СИНТЕЗ", "tag"))
         self.pref(6, "Озвучивать ответы", "speak", False)
         self.speaker_choice = self.pref(
@@ -1234,6 +1271,8 @@ class Window(QMainWindow):
         ):
             self.voice.mute()
             self.profile.reset()
+            self.match_bar.setValue(0)
+            self.probe_info.setText("Для проверки голоса запишите три образца.")
             self.sample_info.setText(
                 "Запишите три образца. Первая фраза — " + self.enrollment_hint()
             )
@@ -1316,13 +1355,26 @@ class Window(QMainWindow):
         self.local_pack_button.setToolTip(
             "Установить голосовой набор из AKI-voice-ru.zip без сети"
         )
+        self.gguf_button = button("Из GGUF", self.select_gguf)
+        self.gguf_button.setToolTip(
+            "Установить скачанный файл Qwen или проектор из каталога AKI"
+        )
+        self.use_model = button("", self.use_verified_model, "chip")
+        self.use_model.hide()
         self.cancel_download = threading.Event()
         self.pause_button = button("Приостановить", self.cancel_download.set)
         self.pause_button.setEnabled(False)
         l.addWidget(
-            row(self.pack_button, self.local_pack_button, self.pause_button, None)
+            row(
+                self.pack_button,
+                self.local_pack_button,
+                self.gguf_button,
+                self.pause_button,
+                None,
+            )
         )
         l.addWidget(self.model_status)
+        l.addWidget(self.use_model)
         self.progress = QProgressBar()
         self.progress.setValue(0)
         l.addWidget(self.progress)
@@ -1395,11 +1447,38 @@ class Window(QMainWindow):
         if path:
             self.download(SPEECH_PACK, archive=Path(path))
 
+    def select_gguf(self):
+        path = QFileDialog.getOpenFileName(
+            self,
+            "Выберите GGUF из каталога AKI",
+            "",
+            "Qwen3, Qwen2.5-VL или проектор (*.gguf)",
+        )[0]
+        if path:
+            self.download((), gguf=Path(path))
+
+    def use_verified_model(self):
+        key = self.use_model.property("verified")
+        if (
+            key
+            and key in CAT
+            and key.startswith("Qwen3 ")
+            and valid(self.voice.root, key)
+        ):
+            self.llm_choice.setCurrentText(key)
+            self.model_status.setText(
+                "Для диалога выбрана " + key + ". Загрузка в память при первом вопросе."
+            )
+        else:
+            self.model_status.setText("Файл недоступен. Проверьте модель ещё раз.")
+        self.use_model.hide()
+
     def models_ready(self):
         self.downloading = False
         self.pause_button.setEnabled(False)
         self.pack_button.setEnabled(True)
         self.local_pack_button.setEnabled(True)
+        self.gguf_button.setEnabled(True)
         self.choose_models_button.setEnabled(True)
         self.default_models_button.setEnabled(True)
         self.pause_button.setText("Приостановить")
@@ -1418,7 +1497,7 @@ class Window(QMainWindow):
                 "Речь RU, Диктор, VAD и TTS   •   102,4 МБ   •   для личного использования"
             )
 
-    def download(self, selection, archive=None):
+    def download(self, selection, archive=None, gguf=None):
         if self.downloading:
             return
         keys = (selection,) if isinstance(selection, str) else tuple(selection)
@@ -1430,9 +1509,11 @@ class Window(QMainWindow):
         self.downloading = True
         self.pack_button.setEnabled(False)
         self.local_pack_button.setEnabled(False)
+        self.gguf_button.setEnabled(False)
+        self.use_model.hide()
         self.choose_models_button.setEnabled(False)
         self.default_models_button.setEnabled(False)
-        self.pause_button.setText("Отменить" if archive else "Приостановить")
+        self.pause_button.setText("Отменить" if archive or gguf else "Приостановить")
         for b in self.model_buttons.values():
             b.setEnabled(False)
         self.pause_button.setEnabled(not verify_only)
@@ -1452,14 +1533,16 @@ class Window(QMainWindow):
                 if self.cancel_download.is_set() or self.quitting:
                     raise InterruptedError(
                         "Импорт отменён."
-                        if archive
+                        if archive or gguf
                         else "Загрузка приостановлена. Продолжите кнопкой скачивания."
                     )
-                pct = n * 100 // size if archive else (done + n) * 100 // total
+                pct = n * 100 // size if archive or gguf else (done + n) * 100 // total
                 if pct != last:
                     last = pct
                     self.bus.post.emit(lambda: self.progress.setValue(pct))
 
+            if gguf:
+                return import_gguf(self.voice.root, gguf, progress)
             if archive:
                 return install_pack(self.voice.root, archive, progress)
             for key in keys:
@@ -1476,6 +1559,7 @@ class Window(QMainWindow):
             self.models_ready()
             self.model_status.setText(msg)
             if not self.cancel_download.is_set():
+                self.progress.setValue(0)
                 self.error(msg)
 
         def finished(result):
@@ -1485,10 +1569,19 @@ class Window(QMainWindow):
                     f"{keys[0]} • SHA-256 не совпадает. Для повторной загрузки нажмите «Восстановить»."
                 )
                 return
-            self.needs_repair.difference_update(keys)
+            ready = (result,) if gguf else keys
+            self.needs_repair.difference_update(ready)
             self.models_ready()
             self.progress.setValue(100)
-            self.model_status.setText("Проверено по SHA-256   •   " + ", ".join(keys))
+            self.model_status.setText("Проверено по SHA-256   •   " + ", ".join(ready))
+            if (
+                len(ready) == 1
+                and ready[0].startswith("Qwen3 ")
+                and self.llm_choice.currentText() != ready[0]
+            ):
+                self.use_model.setProperty("verified", ready[0])
+                self.use_model.setText("Выбрать " + ready[0] + " для диалога")
+                self.use_model.show()
 
         self.job(transfer, finished, fail)
 

@@ -248,3 +248,75 @@ def install(root, key, progress=lambda *_: None):
                     raise
             path.unlink()
         return dest
+
+
+def import_gguf(root, source, progress=lambda *_: None):
+    """Install an already downloaded, pinned GGUF without loading it or going online.
+
+    The picker may return a renamed file. Identify candidates by size and require
+    SHA-256 to match exactly before moving the staged bytes into the model folder.
+    """
+    source = Path(source)
+    if source.suffix.lower() != ".gguf" or not source.name:
+        raise ValueError("Выберите файл модели GGUF из каталога AKI.")
+    local_directory(source.parent)
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("Укажите сам файл GGUF без ссылок.")
+    size = source.stat().st_size
+    candidates = [
+        (name, m)
+        for name, m in CAT.items()
+        if m.file.endswith(".gguf") and m.size == size
+    ]
+    if len(candidates) != 1:
+        raise ValueError(
+            "Неизвестный размер GGUF. Проверьте модель и полноту загрузки."
+        )
+    key, model = candidates[0]
+    with _lock:
+        root = Path(root)
+        root.mkdir(parents=True, exist_ok=True)
+        dest = root / model.file
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise ValueError("Ссылки и папки в каталоге моделей не заменяются.")
+        inplace = dest.exists() and dest.samefile(source)
+        progress(0, size)
+        with tempfile.TemporaryDirectory(dir=root, prefix="gguf-import-") as tmp:
+            stage = Path(tmp) / model.file
+            if not inplace and shutil.disk_usage(tmp).free < size:
+                raise ValueError(
+                    f"Для импорта освободите {size / 1e9:.2f} ГБ на диске моделей."
+                )
+            from contextlib import nullcontext
+
+            checksum = hashlib.sha256()
+            count = 0
+            with (
+                source.open("rb") as read,
+                nullcontext() if inplace else stage.open("xb") as write,
+            ):
+                for chunk in iter(lambda: read.read(1024 * 1024), b""):
+                    count += len(chunk)
+                    if count > size:
+                        raise ValueError("Размер GGUF изменился во время чтения.")
+                    checksum.update(chunk)
+                    if write is not None:
+                        write.write(chunk)
+                    progress(count, size)
+            if count != size or checksum.hexdigest() != model.sha:
+                raise ValueError(
+                    "SHA-256 не совпадает. Нужен исходный GGUF из каталога AKI."
+                )
+            if inplace or valid(root, key, full=True):
+                return key
+            progress(size, size)
+            backup = dest.with_name(f"{dest.name}.damaged-{time.time_ns()}")
+            if dest.exists():
+                dest.rename(backup)
+            try:
+                stage.replace(dest)
+            except OSError:
+                if backup.exists() and not dest.exists():
+                    backup.rename(dest)
+                raise
+        return key

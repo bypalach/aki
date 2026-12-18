@@ -10,7 +10,7 @@ import sys
 import time
 
 
-def check(archive=None, llm=None):
+def check(archive=None, llm=None, *, import_gguf=None, temp_dir=None):
     attempts = []
 
     def offline(event, _):
@@ -34,7 +34,10 @@ def check(archive=None, llm=None):
     app = QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    with TemporaryDirectory(prefix="Тест Аки ") as tmp, closing(Store(tmp)) as db:
+    with (
+        TemporaryDirectory(prefix="Тест Аки ", dir=temp_dir) as tmp,
+        closing(Store(tmp)) as db,
+    ):
         db.set("tray", False)
         db.set("hot_enabled", False)
         w = Window(db, boot=False)
@@ -83,10 +86,25 @@ def check(archive=None, llm=None):
                     "PASS verified speech ZIP / synthetic audio / VAD / ASR / embedding",
                     flush=True,
                 )
-            if llm:
+            if import_gguf:
+                w.navigate(9)
+                w.download((), gguf=import_gguf)
+                until(lambda: not w.downloading, 300)
+                if w.use_model.isHidden() or "1.7B" not in w.use_model.text():
+                    raise ValueError(w.model_status.text())
+                assert not w.engine.ai.model and w.progress.value() == 100
+                w.use_model.click()
+                assert db.get("llm") == "Qwen3 1.7B"
+                assert not w.engine.ai.model
+                print(
+                    "PASS offline GGUF import / explicit selection / lazy load",
+                    flush=True,
+                )
+            if llm or import_gguf:
                 db.set("mode", "Экономичный")
-                db.set("llm", "Qwen3 1.7B")
-                w.engine.ai.models_root = llm
+                if llm:
+                    db.set("llm", "Qwen3 1.7B")
+                    w.engine.ai.models_root = llm
                 w.engine.desktop = Mock()
                 preview = []
                 show = w.stream_answer
@@ -119,6 +137,15 @@ def check(archive=None, llm=None):
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--llm", type=Path)
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument("--llm", type=Path)
+    models.add_argument(
+        "--import-gguf", type=Path, help="Import and select the pinned Qwen3 1.7B GGUF"
+    )
+    parser.add_argument(
+        "--temp-dir",
+        type=Path,
+        help="Existing directory with enough space for a temporary copy",
+    )
     args = parser.parse_args()
-    check(args.archive, args.llm)
+    check(args.archive, args.llm, import_gguf=args.import_gguf, temp_dir=args.temp_dir)

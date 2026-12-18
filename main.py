@@ -16,7 +16,19 @@ def smoke(app, output, models=None):
         with output.open("a", encoding="utf-8") as f:
             print(s, file=f)
 
-    with tempfile.TemporaryDirectory() as tmp, closing(Store(tmp)) as db:
+    workspace = None
+    if "--check-dir" in sys.argv:
+        from aki.models import local_directory
+
+        workspace = local_directory(
+            Path(sys.argv[sys.argv.index("--check-dir") + 1]).absolute()
+        )
+        if not workspace.is_dir():
+            raise ValueError("Укажите существующую папку для временных данных.")
+    with (
+        tempfile.TemporaryDirectory(prefix="AKI-qa-", dir=workspace) as tmp,
+        closing(Store(tmp)) as db,
+    ):
         w = Window(db, boot=False)
         w.show()
         app.processEvents()
@@ -62,6 +74,16 @@ def smoke(app, output, models=None):
 
         if os.name == "nt":
             import sounddevice  # noqa: F401
+            from winrt.windows.media.control import (
+                GlobalSystemMediaTransportControlsSession as Media,
+            )
+            import winrt.windows.foundation  # noqa: F401
+
+            if not hasattr(Media, "try_play_async") or not hasattr(
+                Media, "try_pause_async"
+            ):
+                raise RuntimeError("Missing WinRT media API")
+            log("OK PyWinRT / media API imports")
         from aki import mobile
 
         if not Path(mobile.__file__).with_name("phone.html").exists():
@@ -101,11 +123,45 @@ def smoke(app, output, models=None):
             document = Path(sys.argv[sys.argv.index("--check-document") + 1])
             sample = read_document(document)
             log(f"OK document / {document.suffix} / {len(sample)} characters")
-        if "--check-llm" in sys.argv:
+        if "--check-voice-pack" in sys.argv or "--check-gguf" in sys.argv:
+            import time
+            from aki.models import SPEECH_PACK
+
+            for option in ("--check-voice-pack", "--check-gguf"):
+                if option not in sys.argv:
+                    continue
+                source = Path(sys.argv[sys.argv.index(option) + 1]).absolute()
+                w.navigate(9)
+                if option == "--check-voice-pack":
+                    w.download(SPEECH_PACK, archive=source)
+                else:
+                    w.download((), gguf=source)
+                deadline = time.monotonic() + 300
+                while w.downloading:
+                    if time.monotonic() > deadline:
+                        w.cancel_download.set()
+                        raise RuntimeError("Import timed out")
+                    app.processEvents()
+                    time.sleep(0.01)
+                if w.progress.value() != 100 or "SHA-256" not in w.model_status.text():
+                    raise RuntimeError(w.model_status.text())
+                if option == "--check-voice-pack":
+                    models = w.voice.root
+                    log("OK offline speech pack")
+                else:
+                    if w.use_model.isHidden() or "1.7B" not in w.use_model.text():
+                        raise RuntimeError("Self-test needs the pinned Qwen3 1.7B GGUF")
+                    w.use_model.click()
+                    if db.get("llm") != "Qwen3 1.7B" or w.engine.ai.model is not None:
+                        raise RuntimeError("GGUF selection")
+                    log("OK offline GGUF / selection / lazy load")
+
+        if "--check-llm" in sys.argv or "--check-gguf" in sys.argv:
             db.set("mode", "Экономичный")
             db.set("llm", "Qwen3 1.7B")
             brain = w.engine.ai
-            brain.models_root = Path(sys.argv[sys.argv.index("--check-llm") + 1])
+            if "--check-llm" in sys.argv:
+                brain.models_root = Path(sys.argv[sys.argv.index("--check-llm") + 1])
             # Never operate the desktop or request a real user's confirmation in diagnostics.
             confirmed = []
             w.engine.confirm = lambda level, cmd: (

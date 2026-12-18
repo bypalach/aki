@@ -3,6 +3,7 @@
 import os, sys
 from pathlib import Path
 from PyInstaller.__main__ import run
+from resources import version_file
 
 if sys.platform != "win32" or sys.maxsize < 2**32:
     raise SystemExit("Use Python x64 on Windows")
@@ -13,6 +14,7 @@ args = [
     "--name=AKI",
     "--windowed",
     "--manifest=installer/AKI.manifest",
+    f"--version-file={version_file(root)}",
     "--onedir",
     "--noconfirm",
     "--noupx",
@@ -23,6 +25,7 @@ args = [
     "--collect-all=llama_cpp",
     "--collect-all=_sounddevice_data",
     "--collect-all=uvicorn",
+    "--collect-all=winrt",
     "--hidden-import=win32crypt",
     "--hidden-import=win32timezone",
     "--hidden-import=pycaw.pycaw",

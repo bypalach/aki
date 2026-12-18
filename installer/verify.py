@@ -22,6 +22,26 @@ def verify_package(root):
     from xml.etree import ElementTree
 
     exe = root / "dist/AKI/AKI.exe"
+    import win32api
+    from resources import version
+
+    data = win32api.GetFileVersionInfo(str(exe), "\\")
+    major, minor, patch = map(int, version(root).split("."))
+    if (
+        data["FileVersionMS"] != (major << 16) | minor
+        or data["FileVersionLS"] != patch << 16
+    ):
+        raise RuntimeError("File version mismatch")
+    for package in (
+        "media/control",
+        "foundation",
+        "foundation/collections",
+        "storage/streams",
+    ):
+        if not (
+            exe.parent / "_internal/winrt/windows" / package / "_table.pywinrt"
+        ).is_file():
+            raise RuntimeError("Missing WinRT projection: " + package)
     manifest = ElementTree.fromstring(read_manifest_from_executable(str(exe)))
     if (
         manifest.findtext(".//{*}activeCodePage") != "UTF-8"

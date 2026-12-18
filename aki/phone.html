@@ -7,7 +7,7 @@
 <p id="answer" role="status"></p>
 <main hidden id="main">
 <section><h2>Команда</h2><form id="send"><input aria-label="Команда" id="text" required maxlength="300" placeholder="Введите команду"><button aria-label="Отправить" class="primary">➜</button></form><div class="line"><button id="mic">Говорить</button><button id="refresh">Состояние</button></div><button id="cancel" hidden>Отменить запись</button><small id="stats"></small></section>
-<section><h2>Громкость <span id="value"></span></h2><input id="volume" type="range" min="0" max="100" aria-label="Установить громкость"><div class="line"><button data-c="предыдущий трек">Назад</button><button data-c="пауза">Пауза</button><button data-c="следующий трек">Далее</button></div></section>
+<section><h2>Громкость <span id="value"></span></h2><input id="volume" type="range" min="0" max="100" aria-label="Установить громкость"><div class="line"><button data-c="продолжи воспроизведение">Играть</button><button data-c="пауза">Пауза</button></div><div class="line"><button data-c="предыдущий трек">Назад</button><button data-c="следующий трек">Далее</button></div></section>
 <section><h2>Программы и сценарии</h2><div id="apps"></div><h2>Уведомления</h2><p id="notices"></p></section><button id="exit">Завершить сеанс</button>
 </main><script>
 'use strict'

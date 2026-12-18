@@ -63,6 +63,26 @@ def test_phone_browser(tmp_path):
             page.click("#send button")
             expect(page.locator("#answer")).to_have_text("42")
             page.screenshot(path=tmp_path / "phone.png", full_page=True)
+            e.desktop.media = Mock(side_effect=lambda control: "Получено " + control)
+            for text, control in (
+                ("Играть", "play"),
+                ("Пауза", "pause"),
+                ("Пауза", "pause"),
+                ("Далее", "next"),
+                ("Назад", "previous"),
+            ):
+                with page.expect_response(
+                    lambda response: response.url.endswith("/command")
+                ):
+                    page.get_by_role("button", name=text, exact=True).click()
+                expect(page.locator("#answer")).to_have_text("Получено " + control)
+            assert [args[0][0] for args in e.desktop.media.call_args_list] == [
+                "play",
+                "pause",
+                "pause",
+                "next",
+                "previous",
+            ]
             for width in (320, 360, 390, 430):
                 page.set_viewport_size({"width": width, "height": 780})
                 assert page.evaluate(

@@ -365,3 +365,79 @@ def test_guide_examples_and_recorder_confirmation(qtbot, tmp_path):
     assert w.engine.run(text) == "recorded"
     w.voice.record.assert_called_once_with(30)
     assert not w.engine.desktop.mock_calls
+
+
+def test_voice_probe_is_never_an_action(qtbot, tmp_path, monkeypatch):
+    """The probe accepts even a dangerous sample without submitting it to the router."""
+    import numpy as np
+    from unittest.mock import Mock
+    import threading
+
+    db = Store(tmp_path)
+    db.set("hard_mute", True)
+    db.set("verify", False)
+    w = Window(db, boot=False)
+    qtbot.addWidget(w)
+    w.navigate(6)
+    monkeypatch.setattr("aki.ui.valid", lambda *_: True)
+    w.voice.start = Mock()
+    w.probe_button.click()
+    assert not w.voice.start.called and w.stack.currentIndex() == 6
+    w.profile.path.touch()
+    ref = np.eye(128, dtype="f")[0]
+    w.profile.load = lambda: ref
+    w.probe_button.click()
+    w.voice.start.assert_called_once_with("probe")
+    assert db.get("hard_mute") and not w.probe_button.isEnabled()
+    w.submit = Mock()
+    w.engine.confirm = Mock()
+    w.engine.desktop = Mock()
+    result = dict(
+        text="аки выключи компьютер", spk=ref, spk_frames=350, result=[{"conf": 0.98}]
+    )
+
+    def deliver():
+        w.heard("probe", np.ones(60000, dtype="f") * 0.1, result)
+        w.bus.event.emit("mic", "off")
+
+    worker = threading.Thread(target=deliver)
+    worker.start()
+    worker.join(1)
+    qtbot.waitUntil(lambda: "Команда не выполнялась" in w.probe_info.text())
+    assert w.probe_button.isEnabled() and w.match_bar.value() == 100
+    assert "Голос подтверждён" in w.probe_info.text()
+    assert (
+        not w.submit.called
+        and not w.engine.confirm.called
+        and not w.engine.desktop.mock_calls
+    )
+    assert (
+        not db.rows("event")
+        and not w.dialog.toPlainText()
+        and not list(tmp_path.glob("*.wav"))
+    )
+
+
+def test_stop_probe_and_preserve_draft(qtbot, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    w.busy = True
+    w.entry.setText("Который час?")
+    w.send()
+    assert w.entry.text() == "Который час?"
+    w.voice.stop = Mock()
+    w.entry.setText("Слушай, Аки, замолчи")
+    w.send()
+    assert w.voice.stop.called and w.entry.text() == ""
+    w.busy = False
+    monkeypatch.setattr("aki.ui.valid", lambda *_: True)
+    w.profile.path.touch()
+    w.voice.start = Mock()
+    w.probe_button.click()
+    w.event_received("mic", "probe")
+    w.stop_work()
+    assert w.voice.cancel.is_set() and w.db.get("hard_mute")
+    w.event_received("mic", "off")
+    assert "без результата" in w.probe_info.text() and w.probe_button.isEnabled()

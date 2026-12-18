@@ -101,7 +101,14 @@ def install(e, d=None):
         "Покажи процессы",
         remote=False,
     )
-    reg("media", choices(MEDIA), lambda m: d.keys(MEDIA[m[0]]), "Следующий трек")
+    reg("media", choices(MEDIA), lambda m: d.media(MEDIA[m[0]]), "Следующий трек")
+    reg(
+        "media_title",
+        r"что (?:сейчас )?играет|какая (?:сейчас )?песня|название трека",
+        lambda m: d.media("title"),
+        "Что сейчас играет?",
+        remote=False,
+    )
     reg("keys", choices(KEYS), lambda m: d.keys(*KEYS[m[0]]), "Открой новую вкладку", 2)
     reg(
         "window",

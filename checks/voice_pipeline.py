@@ -95,6 +95,10 @@ def check(models, phone=False):
         assert not list(Path(folder).glob("*.wav"))
         profile = Profile(db)
         owner_wave, result = say("Аки, открой ютуб")
+        report = profile.probe(owner_wave, result)
+        assert "Голос подтверждён" in report and "Имя услышано" in report
+        assert not desktop.mock_calls
+        print("PASS non-executing check:", report, flush=True)
         accepted = profile.authorize(
             result, indicator=lambda s: print("owner score", s)
         )
