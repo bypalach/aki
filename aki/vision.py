@@ -1,6 +1,7 @@
 """Local visual explanations. No OCR or caption can trigger an action."""
 
 import base64, io, os
+from contextlib import closing
 from .models import CAT, digest
 from .files import target
 
@@ -29,14 +30,16 @@ def describe(e, uri, *, max_tokens=450):
         paths.append(str(p))
     e.ai.unload()
     handler = Qwen25VLChatHandler(clip_model_path=paths[1], verbose=False)
-    with Llama(
-        model_path=paths[0],
-        chat_handler=handler,
-        n_ctx=4096,
-        n_threads=min(6, max(1, (os.cpu_count() or 2) - 1)),
-        n_threads_batch=min(6, max(1, (os.cpu_count() or 2) - 1)),
-        n_gpu_layers=0,
-        verbose=False,
+    with closing(
+        Llama(
+            model_path=paths[0],
+            chat_handler=handler,
+            n_ctx=4096,
+            n_threads=min(6, max(1, (os.cpu_count() or 2) - 1)),
+            n_threads_batch=min(6, max(1, (os.cpu_count() or 2) - 1)),
+            n_gpu_layers=0,
+            verbose=False,
+        )
     ) as model:
         data = model.create_chat_completion(
             messages=[

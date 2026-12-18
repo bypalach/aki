@@ -82,3 +82,42 @@ def test_generator_cancellation(tmp_path):
     assert engine.run("Большой вопрос") == "Отменено."
     assert released == [True] and not engine.chat.history
     assert engine.run("Сколько будет 5+2") == "7"
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_vision_closes_llama_without_context_manager(tmp_path, monkeypatch, failed):
+    from types import ModuleType
+    import sys
+    from unittest.mock import Mock
+    from aki import vision
+    from aki.assistant import create
+    from aki.models import CAT
+
+    class Session:
+        def create_chat_completion(self, **kw):
+            assert kw["messages"][1]["content"][0]["type"] == "image_url"
+            if failed:
+                raise ValueError("invalid frame")
+            return {"choices": [{"message": {"content": "Тестовый кадр"}}]}
+
+        close = Mock()
+
+    backend = ModuleType("llama_cpp")
+    backend.Llama = Mock(return_value=Session())
+    chat = ModuleType("llama_cpp.llama_chat_format")
+    chat.Qwen25VLChatHandler = Mock()
+    monkeypatch.setitem(sys.modules, "llama_cpp", backend)
+    monkeypatch.setitem(sys.modules, "llama_cpp.llama_chat_format", chat)
+    engine = create(Store(tmp_path), desktop=Mock())
+    path = engine.ai.models_root
+    path.mkdir()
+    for key in ("Qwen2.5-VL 7B", "Проектор VL"):
+        (path / CAT[key].file).write_text(CAT[key].sha)
+    monkeypatch.setattr(vision, "digest", lambda p: p.read_text())
+    if failed:
+        with pytest.raises(ValueError, match="invalid frame"):
+            vision.describe(engine, "data:image/jpeg;base64,AA==")
+    else:
+        assert vision.describe(engine, "data:image/jpeg;base64,AA==") == "Тестовый кадр"
+    Session.close.assert_called_once()
+    assert not engine.desktop.mock_calls
