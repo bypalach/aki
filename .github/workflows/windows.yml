@@ -20,6 +20,11 @@ jobs:
       - name: Test and build for personal use
         shell: pwsh
         run: ./installer/build.ps1 -Python (Get-Command python.exe).Source -UsePortableInno
+      - name: Test the installer on the disposable hosted runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This check needs a disposable GitHub-hosted Windows runner.' }
+          .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account
       - name: Save local build outputs
         uses: actions/upload-artifact@v4
         with:
