@@ -1,0 +1,195 @@
+aidar Аки, который час → окей который час False False False
+aidar Аки, открой ютуб → аки открой ютуб True True True
+aidar Аки, открой браузер → аки открой браузеров True True True
+aidar Аки, сделай потише → окей сделай потише False False False
+aidar Аки, усни → окей усни False False False
+aidar Аки, проснись → аки проснись True True True
+aidar Аки, замолчи → аки замолчи True True True
+aidar Аки, отключи микрофон → аки отключи микрофон True True True
+aidar Аки, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+aidar Аки, открой пожалуйста браузер и покажи погоду → аки открой пожалуйста браузер и покажи погоду True True False
+aidar Эй, Аки, который час → эй аки который час True True True
+aidar Слушай, Аки, открой ютуб → слушай аки открой ютуб True False False
+aidar Окей, который час → окей который час False False False
+aidar Окей, открой ютуб → окей открой ютуб False False False
+aidar Окей, открой браузер → окей открой браузеров False False False
+aidar Окей, сделай потише → окей сделай потише False False False
+aidar Окей, усни → окей усни False False False
+aidar Окей, проснись → окей проснись False False False
+aidar Окей, замолчи → окей замолчи False False False
+aidar Окей, отключи микрофон → окей подключи микрофон False False False
+aidar Окей, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+aidar Окей, открой пожалуйста браузер и покажи погоду → кей открой пожалуйста браузер и покажи погоду False False False
+aidar Эй, Окей, который час → эй окей который час False False False
+aidar Слушай, Окей, открой ютуб → слушай окей открой ютуб False False False
+aidar А как открыть ютуб → а как открыть ютуб False False False
+aidar Он сказал, открой браузер → он сказал открой браузер False False False
+aidar Выключи звук → выключи звук False False False
+aidar Привет, как дела → привет как дела False False False
+aidar А когда мы идём → а когда мы идём False False False
+aidar Пожалуйста, закрой окно → пожалуйста закрой окно False False False
+aidar Аки, какая сегодня дата → аки какая сегодня дата True True True
+aidar Аки, состояние компьютера → окей состояние компьютера False False False
+aidar Аки, открой блокнот → аки открой блокнот True True True
+aidar Аки, сколько сейчас времени → аки сколько сейчас времени True True True
+aidar Окей, какая сегодня дата → окей какая сегодня дата False False False
+aidar Окей, состояние компьютера → окей состояние компьютера False False False
+aidar Окей, открой блокнот → окей открой блокнот False False False
+aidar Окей, сколько сейчас времени → окей сколько сейчас времени False False False
+baya Аки, который час → аки который час True True True
+baya Аки, открой ютуб → аки открой ютуб True True True
+baya Аки, открой браузер → аки открой браузера True True True
+baya Аки, сделай потише → аки сделай потише True True True
+baya Аки, усни → аки усни True True True
+baya Аки, проснись → аки проснись True False False
+baya Аки, замолчи → аки замолчи True True True
+baya Аки, отключи микрофон → аки отключи микрофон True True True
+baya Аки, поставь таймер на пять минут → аки поставь таймер на пять минут True True True
+baya Аки, открой пожалуйста браузер и покажи погоду → аки открой пожалуйста браузер и покажи погоду True True False
+baya Эй, Аки, который час → эй аки который час True True True
+baya Слушай, Аки, открой ютуб → слушай аки открой ютуб True True True
+baya Окей, который час → окей который час False False False
+baya Окей, открой ютуб → окей открой ютуб False False False
+baya Окей, открой браузер → окей открой браузер False False False
+baya Окей, сделай потише → окей сделай потише False False False
+baya Окей, усни → окей усни False False False
+baya Окей, проснись → окей проснись False False False
+baya Окей, замолчи → окей замолчи False False False
+baya Окей, отключи микрофон → окей отключи микрофон False False False
+baya Окей, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+baya Окей, открой пожалуйста браузер и покажи погоду → окей открой пожалуйста браузер и покажи погоду False False False
+baya Эй, Окей, который час → и окей который час False False False
+baya Слушай, Окей, открой ютуб → слушай окей открой ютуб False False False
+baya А как открыть ютуб → а как открыть ютуб False False False
+baya Он сказал, открой браузер → сказал открой браузером False False False
+baya Выключи звук → выключи звук False False False
+baya Привет, как дела → привет как дела False False False
+baya А когда мы идём → а когда мы идём False False False
+baya Пожалуйста, закрой окно → пожалуйста закрой окно False False False
+baya Аки, какая сегодня дата → аки какая сегодня дата True True True
+baya Аки, состояние компьютера → аки состояние компьютера True True True
+baya Аки, открой блокнот → аки открой блокнота True True True
+baya Аки, сколько сейчас времени → аки сколько сейчас времени True True True
+baya Окей, какая сегодня дата → окей какая сегодня дата False False False
+baya Окей, состояние компьютера → окей состояние компьютера False False False
+baya Окей, открой блокнот → окей открой блокнота False False False
+baya Окей, сколько сейчас времени → окей сколько сейчас времени False False False
+kseniya Аки, который час → аки который час True True True
+kseniya Аки, открой ютуб → аки открой ютуб True False False
+kseniya Аки, открой браузер → аки открой браузер True True True
+kseniya Аки, сделай потише → аки сделай потише True True True
+kseniya Аки, усни → аки усни True True True
+kseniya Аки, проснись → аки проснись True True True
+kseniya Аки, замолчи → аки замолчи True True True
+kseniya Аки, отключи микрофон → аки отключи микрофон True False False
+kseniya Аки, поставь таймер на пять минут → аки поставь таймер на пять минут True True True
+kseniya Аки, открой пожалуйста браузер и покажи погоду → аки открой пожалуйста браузеры покажи погоду True False False
+kseniya Эй, Аки, который час → аки который час True True True
+kseniya Слушай, Аки, открой ютуб → слушай аки открой ютуб True False False
+kseniya Окей, который час → окей который час False False False
+kseniya Окей, открой ютуб → окей открой ютуб False False False
+kseniya Окей, открой браузер → окей открой браузер False False False
+kseniya Окей, сделай потише → окей сделай потише False False False
+kseniya Окей, усни → окей дисней False False False
+kseniya Окей, проснись → окей проснись False False False
+kseniya Окей, замолчи → окей замолчи False False False
+kseniya Окей, отключи микрофон → окей отключи микрофон False False False
+kseniya Окей, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+kseniya Окей, открой пожалуйста браузер и покажи погоду → о кей открой пожалуйста браузер и покажи погоду False False False
+kseniya Эй, Окей, который час → эй окей который час False False False
+kseniya Слушай, Окей, открой ютуб → окей открой ютуб False False False
+kseniya А как открыть ютуб → а как открыть ютуб False False False
+kseniya Он сказал, открой браузер → он сказал открой браузер False False False
+kseniya Выключи звук → выключи звук False False False
+kseniya Привет, как дела → привет как дела False False False
+kseniya А когда мы идём → а когда мы идём False False False
+kseniya Пожалуйста, закрой окно → пожалуйста закрой окно False False False
+kseniya Аки, какая сегодня дата → аки какая сегодня дата True True True
+kseniya Аки, состояние компьютера → аки состоянии компьютера True True True
+kseniya Аки, открой блокнот → аки открой блокнот True False False
+kseniya Аки, сколько сейчас времени → аки сколько сейчас времени True True True
+kseniya Окей, какая сегодня дата → окей какая сегодня дата False False False
+kseniya Окей, состояние компьютера → окей состоянии компьютера False False False
+kseniya Окей, открой блокнот → окей открой блокнот False False False
+kseniya Окей, сколько сейчас времени → окей сколько сейчас времени False False False
+xenia Аки, который час → аки который час True True True
+xenia Аки, открой ютуб → аки открой ютуб True False False
+xenia Аки, открой браузер → аки открой браузер True False False
+xenia Аки, сделай потише → аки сделай потише True True True
+xenia Аки, усни → аки усни True False False
+xenia Аки, проснись → аки проснись True False False
+xenia Аки, замолчи → аки замолчи True False False
+xenia Аки, отключи микрофон → аки отключи микрофон True True True
+xenia Аки, поставь таймер на пять минут → аки поставь таймер на пять минут True True True
+xenia Аки, открой пожалуйста браузер и покажи погоду → аки открой пожалуйста браузер и покажи погода True True False
+xenia Эй, Аки, который час → эй аки который час True True True
+xenia Слушай, Аки, открой ютуб → слушай аки открой ютуб True True True
+xenia Окей, который час → окей который час False False False
+xenia Окей, открой ютуб → окей открой ютуб False False False
+xenia Окей, открой браузер → окей открой браузер False False False
+xenia Окей, сделай потише → окей сделай потише False False False
+xenia Окей, усни → окей усни False False False
+xenia Окей, проснись → окей проснись False False False
+xenia Окей, замолчи → окей замолчи False False False
+xenia Окей, отключи микрофон → окей отключи микрофон False False False
+xenia Окей, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+xenia Окей, открой пожалуйста браузер и покажи погоду → окей открой пожалуйста браузер и покажи погоду False False False
+xenia Эй, Окей, который час → окей окей который час False False False
+xenia Слушай, Окей, открой ютуб → слушай окей открой ютуб False False False
+xenia А как открыть ютуб → а как отключить эту False False False
+xenia Он сказал, открой браузер → он сказал открой браузер False False False
+xenia Выключи звук → выключи звук False False False
+xenia Привет, как дела → привет как дела False False False
+xenia А когда мы идём → а когда мы идём False False False
+xenia Пожалуйста, закрой окно → пожалуйста закрой окно False False False
+xenia Аки, какая сегодня дата → аки какая сегодня дата True True True
+xenia Аки, состояние компьютера → аки состояние компьютера True True True
+xenia Аки, открой блокнот → аки открой блокнот True True True
+xenia Аки, сколько сейчас времени → аки сколько сейчас времени True True True
+xenia Окей, какая сегодня дата → окей какая сегодня дата False False False
+xenia Окей, состояние компьютера → окей состояние компьютера False False False
+xenia Окей, открой блокнот → окей открой блокнот False False False
+xenia Окей, сколько сейчас времени → окей сколько сейчас времени False False False
+eugene Аки, который час → аки который час True True True
+eugene Аки, открой ютуб → таки открой эту False False False
+eugene Аки, открой браузер → аки открой браузером True True True
+eugene Аки, сделай потише → аки сделай потише True True True
+eugene Аки, усни → окей усни False False False
+eugene Аки, проснись → аки проснись True False False
+eugene Аки, замолчи → аки замолчи True True True
+eugene Аки, отключи микрофон → аки подключи микрофон True False False
+eugene Аки, поставь таймер на пять минут → аки поставь таймер на пять минут True True True
+eugene Аки, открой пожалуйста браузер и покажи погоду → аки открой пожалуйста браузер и покажи погоду True True False
+eugene Эй, Аки, который час → окей окей который час False False False
+eugene Слушай, Аки, открой ютуб → слушай аки открой эту True True False
+eugene Окей, который час → окей который час False False False
+eugene Окей, открой ютуб → окей открой эту False False False
+eugene Окей, открой браузер → окей открой браузеров False False False
+eugene Окей, сделай потише → окей сделай потише False False False
+eugene Окей, усни → поки усни False False False
+eugene Окей, проснись → окей проснись False False False
+eugene Окей, замолчи → окей замолчи False False False
+eugene Окей, отключи микрофон → окей отключил микрофон False False False
+eugene Окей, поставь таймер на пять минут → окей поставь таймер на пять минут False False False
+eugene Окей, открой пожалуйста браузер и покажи погоду → окей открой пожалуйста браузер и покажи погоду False False False
+eugene Эй, Окей, который час → ты пуки который час False False False
+eugene Слушай, Окей, открой ютуб → слушай окей открой эту False False False
+eugene А как открыть ютуб → как открыть эту False False False
+eugene Он сказал, открой браузер → он сказал открой браузеров False False False
+eugene Выключи звук → выключи звук False False False
+eugene Привет, как дела → привет как дела False False False
+eugene А когда мы идём → когда мы идём False False False
+eugene Пожалуйста, закрой окно → пожалуйста закрой окно False False False
+eugene Аки, какая сегодня дата → окей какая сегодня дата False False False
+eugene Аки, состояние компьютера → окей состояние компьютера False False False
+eugene Аки, открой блокнот → аки открой блокнот True True True
+eugene Аки, сколько сейчас времени → аки сколько сейчас времени True True True
+eugene Окей, какая сегодня дата → окей какая сегодня дата False False False
+eugene Окей, состояние компьютера → окей состояние компьютера False False False
+eugene Окей, открой блокнот → окей открой блокнот False False False
+eugene Окей, сколько сейчас времени → окей сколько сейчас времени False False False
+main positive 60 wake 53 authorized 40 intent 35 of 55
+main negative 90 wake 0 authorized 0 intent 0 of 55
+extra positive 20 wake 17 authorized 16 intent 16 of 20
+extra negative 20 wake 0 authorized 0 intent 0 of 20
+PASS: no control authorized. This is not an estimate of real-world accuracy.

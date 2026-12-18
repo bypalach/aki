@@ -1,0 +1,9 @@
+Platform win32 RSS start MiB 202.9
+completed 100 RSS MiB 206.1
+completed 200 RSS MiB 206.8
+completed 300 RSS MiB 207.7
+elapsed seconds 11.18
+timer callbacks 390 max interval ms 192.0
+median ms 27.0 p95 ms 97.0
+dialog answers 300
+PASS 300 commands, no desktop actions, no LLM load or audio

@@ -1,0 +1,2 @@
+Recognized: аки открой пожалуйста браузер и покажи погоду
+PASS virtual PortAudio playback and capture, Hz 44100

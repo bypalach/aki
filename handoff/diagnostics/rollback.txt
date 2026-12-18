@@ -1,0 +1,10 @@
+AKI diagnostics
+OK Qt / SQLite / router / timer
+OK Win32 / DPAPI / protected context
+OK PyWinRT / media API imports
+OK Vosk / Sherpa / llama.cpp / FastAPI
+OK HTTPS / pairing / command
+OK HTTPS / cancel scenario / revoke phone
+OK document / .pdf / 3383 characters
+OK torch 2.10.0+cpu
+PASS

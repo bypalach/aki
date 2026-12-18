@@ -1,0 +1,19 @@
+Verified test.tsv 735258 cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6
+Verified audio/test.tar.gz 433142634 8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1
+Dictation
+Clips 1 seconds 16.92 words 21 edits 0 WER 0.00% exact 1 empty 0 text prefixes ref 0 decoded 0 elapsed 13.04
+Clips 5 seconds 64.44 words 88 edits 0 WER 0.00% exact 5 empty 0 text prefixes ref 0 decoded 0 elapsed 18.86
+Clips 10 seconds 126.54 words 194 edits 2 WER 1.03% exact 8 empty 0 text prefixes ref 0 decoded 0 elapsed 25.44
+Clips 25 seconds 293.16 words 475 edits 22 WER 4.63% exact 15 empty 0 text prefixes ref 0 decoded 0 elapsed 44.31
+Clips 50 seconds 621.24 words 1057 edits 44 WER 4.16% exact 30 empty 0 text prefixes ref 0 decoded 0 elapsed 87.69
+Clips 100 seconds 1136.64 words 1931 edits 70 WER 3.63% exact 63 empty 0 text prefixes ref 0 decoded 0 elapsed 141.49
+Clips 150 seconds 1702.80 words 2889 edits 104 WER 3.60% exact 99 empty 0 text prefixes ref 0 decoded 0 elapsed 202.23
+Clips 200 seconds 2261.04 words 3791 edits 144 WER 3.80% exact 125 empty 0 text prefixes ref 0 decoded 0 elapsed 269.03
+Clips 250 seconds 2873.76 words 4802 edits 178 WER 3.71% exact 152 empty 0 text prefixes ref 0 decoded 0 elapsed 339.75
+Clips 300 seconds 3399.72 words 5668 edits 201 WER 3.55% exact 184 empty 0 text prefixes ref 0 decoded 0 elapsed 394.92
+Clips 350 seconds 3974.58 words 6646 edits 240 WER 3.61% exact 213 empty 0 text prefixes ref 0 decoded 0 elapsed 501.67
+Clips 400 seconds 4586.10 words 7685 edits 278 WER 3.62% exact 244 empty 0 text prefixes ref 0 decoded 0 elapsed 556.31
+Clips 450 seconds 5204.64 words 8713 edits 325 WER 3.73% exact 275 empty 0 text prefixes ref 0 decoded 0 elapsed 611.22
+Clips 500 seconds 5785.08 words 9653 edits 351 WER 3.64% exact 310 empty 0 text prefixes ref 0 decoded 0 elapsed 662.65
+Clips 550 seconds 6383.10 words 10666 edits 385 WER 3.61% exact 342 empty 0 text prefixes ref 0 decoded 0 elapsed 716.10
+Clips 600 seconds 6980.70 words 11694 edits 429 WER 3.67% exact 371 empty 0 text prefixes ref 0 decoded 0 elapsed 770.02

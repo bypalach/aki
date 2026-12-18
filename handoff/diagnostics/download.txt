@@ -1,0 +1,2 @@
+Interrupted. Partial bytes: 1310720
+PASS wespeaker_en_voxceleb_resnet34.onnx 26534404 6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8 first resumed callback 1572864

@@ -1,0 +1,6 @@
+Five synthetic speakers. Threshold 55. Six wake phrases and three controls per voice.
+SNR None name 26 same 26 intent 23 of 30; other voice 2 of 120; control 0 of 75
+SNR 20 name 17 same 0 intent 0 of 30; other voice 0 of 120; control 0 of 75
+SNR 10 name 8 same 0 intent 0 of 30; other voice 0 of 120; control 0 of 75
+SNR 5 name 4 same 0 intent 0 of 30; other voice 0 of 120; control 0 of 75
+No actions, microphone recordings, or saved profiles.

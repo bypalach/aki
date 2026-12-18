@@ -1,0 +1,6 @@
+Verified files by SHA-256: 3408
+OK install
+OK installed application / HTTPS / PDF
+Verified files by SHA-256: 3408
+OK reinstall
+PASS install / reinstall / uninstall / local data

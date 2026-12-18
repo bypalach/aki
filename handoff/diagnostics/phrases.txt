@@ -1,0 +1,8 @@
+Unique Russian commands 117
+Аки, 117
+Эй, Аки, 117
+Слушай, Аки, 117
+AKI 117
+manual 117
+total mismatched 0
+PASS 585 text-to-intent combinations. No audio or system actions.

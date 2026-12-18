@@ -1,0 +1,16 @@
+AKI diagnostics
+OK Qt / SQLite / router / timer
+OK voice profile upgrade / DPAPI 128 to 256
+OK Win32 / DPAPI / protected context
+OK PyWinRT / media API imports
+OK Vosk / Sherpa / llama.cpp / FastAPI
+OK HTTPS / pairing / command
+OK HTTPS / cancel scenario / revoke phone
+OK document / .pdf / 3384 characters
+OK offline speech pack
+OK offline GGUF / selection / lazy load
+OK Qwen3 1.7B / translation
+OK Qwen3 / structured action / refused
+OK torch 2.10.0+cpu
+OK Silero / VAD / ASR / speaker • WeSpeaker 256 • аки открой пожалуйста браузер и покажи погоду
+PASS

@@ -1,0 +1,7 @@
+PASS two distinct protected reference vectors
+PASS Vosk legacy DPAPI profile retained until third WeSpeaker enrollment
+PASS non-executing check: 1.4 с  •  Уровень звука в норме. Голос подтверждён. Имя услышано. Речь разборчива.
+owner score 68
+other score 23
+PASS HTTPS /voice verified owner and rejected other voice
+PASS

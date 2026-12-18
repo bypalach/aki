@@ -1,0 +1,23 @@
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Checking initial
+Registered 0.1.2 C:\Тест AKI
+EXE version 0.1.2.0
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Checking upgrade
+Registered 0.1.3 C:\Тест AKI
+EXE version 0.1.3.0
+Verified exact SHA-256 for 3408 installed runtime / documentation files. Extra: ['unins000.dat', 'unins000.exe']
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Checking reinstall
+Registered 0.1.3 C:\Тест AKI
+EXE version 0.1.3.0
+Verified exact SHA-256 for 3408 installed runtime / documentation files. Extra: ['unins000.dat', 'unins000.exe']
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Checking rollback
+Registered 0.1.2 C:\Тест AKI
+EXE version 0.1.2.0
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Verified 3408 file hashes after rollback, plus 0 extra files: []
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+Verified DPAPI / encrypted context / settings / scenario / memory / document
+PASS upgrade, reinstall, downgrade, uninstall, data verification

@@ -33,6 +33,8 @@ Source: "..\dist\AKI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\PROGRESS.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\HANDOFF.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\PROMPT-RU.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\examples\*.json"; DestDir: "{app}\examples"; Flags: onlyifdoesntexist
 [Icons]

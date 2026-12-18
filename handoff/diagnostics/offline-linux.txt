@@ -1,0 +1,5 @@
+PASS Qt, local command, no LLM or microphone needed
+PASS verified speech ZIP / synthetic audio / VAD / ASR / embedding
+PASS offline GGUF import / explicit selection / lazy load
+PASS local Qwen3 and visible text stream
+PASS no Python DNS, connect or sendto attempts

@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md")
+DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md", "HANDOFF.md", "PROMPT-RU.txt")
 SOURCE = (
     ".github/workflows/windows.yml",
     ".gitignore",
@@ -20,6 +20,9 @@ SOURCE = (
     "aki/phone.html",
     "tests/*.py",
     "checks/*.py",
+    "handoff/*.py",
+    "handoff/diagnostics/*.txt",
+    "handoff/diagnostics/*.sha256",
     "installer/*.py",
     "installer/*.ps1",
     "installer/*.iss",

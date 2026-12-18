@@ -1,0 +1,7 @@
+PASS Ctrl+Space / RegisterHotKey / sent WM_HOTKEY to own queue twice / unregister & re-register
+PASS denied close, still open
+PASS own child selected
+PASS minimize & focus & maximize request on controlled target
+PASS exact Unicode dictation in disposable QLineEdit
+PASS stale title rejected
+PASS confirmed close of test target

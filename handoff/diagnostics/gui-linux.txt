@@ -1,0 +1,9 @@
+Platform linux RSS start MiB 134.8
+completed 100 RSS MiB 135.7
+completed 200 RSS MiB 136.0
+completed 300 RSS MiB 136.3
+elapsed seconds 6.35
+timer callbacks 252 max interval ms 86.8
+median ms 17.0 p95 ms 44.9
+dialog answers 300
+PASS 300 commands, no desktop actions, no LLM load or audio

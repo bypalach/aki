@@ -1,0 +1,19 @@
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28.tar.bz2 166999918 e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28 0
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/decoder.onnx 4600143
+SHA-256 decoder.onnx af4b2b18119edd8886f7f1707e425fdf6d33b04fecee10694946c097b75073d2
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/LICENSE 1061
+SHA-256 LICENSE d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/joiner.onnx 2712927
+SHA-256 joiner.onnx 5dd00da87105cefba92ee239a04d6e1fdb8b22c3e8240223aa435da732828aee
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/export-onnx-rnnt-v4-punct.py 6102
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/tokens.txt 9982
+SHA-256 tokens.txt 4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/README.md 302
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/run-rnnt-v4-punct.sh 654
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/test-onnx-rnnt.py 8894
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/encoder.int8.onnx 240077125
+SHA-256 encoder.int8.onnx fb46dc31e87e4984dae9a2505dceb2cb9bf7b45dc12992dd09425dc0a773ce9d
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/test_wavs 0
+sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/test_wavs/example.wav 361324
+PASS GitHub assets and HF match

@@ -1,0 +1,15 @@
+Verified test.tsv 735258 cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6
+Verified audio/test.tar.gz 433142634 8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1
+Clips 1 seconds 16.92 words 21 edits 2 WER 9.52% exact 0 empty 0 text prefixes ref 0 decoded 0 elapsed 5.99
+Clips 5 seconds 64.44 words 88 edits 13 WER 14.77% exact 0 empty 0 text prefixes ref 0 decoded 0 elapsed 19.12
+Clips 10 seconds 126.54 words 194 edits 39 WER 20.10% exact 0 empty 0 text prefixes ref 0 decoded 0 elapsed 34.09
+Clips 25 seconds 293.16 words 475 edits 110 WER 23.16% exact 0 empty 0 text prefixes ref 0 decoded 0 elapsed 65.74
+Clips 50 seconds 621.24 words 1057 edits 204 WER 19.30% exact 0 empty 0 text prefixes ref 0 decoded 0 elapsed 140.15
+Clips 100 seconds 1136.64 words 1931 edits 405 WER 20.97% exact 4 empty 0 text prefixes ref 0 decoded 0 elapsed 259.21
+Clips 150 seconds 1702.80 words 2889 edits 607 WER 21.01% exact 7 empty 0 text prefixes ref 0 decoded 0 elapsed 384.92
+Clips 200 seconds 2261.04 words 3791 edits 804 WER 21.21% exact 11 empty 0 text prefixes ref 0 decoded 0 elapsed 487.25
+Clips 250 seconds 2873.76 words 4802 edits 1025 WER 21.35% exact 14 empty 0 text prefixes ref 0 decoded 0 elapsed 599.27
+Clips 300 seconds 3399.72 words 5668 edits 1192 WER 21.03% exact 24 empty 0 text prefixes ref 0 decoded 0 elapsed 702.72
+Clips 350 seconds 3974.58 words 6646 edits 1408 WER 21.19% exact 26 empty 0 text prefixes ref 0 decoded 0 elapsed 844.24
+Clips 400 seconds 4586.10 words 7685 edits 1613 WER 20.99% exact 30 empty 0 text prefixes ref 0 decoded 0 elapsed 932.39
+Clips 450 seconds 5204.64 words 8713 edits 1831 WER 21.01% exact 32 empty 0 text prefixes ref 0 decoded 0 elapsed 1020.53
