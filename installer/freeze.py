@@ -1,0 +1,80 @@
+"""Run from the project root with 64-bit Windows Python."""
+
+import os, sys
+from pathlib import Path
+from PyInstaller.__main__ import run
+
+if sys.platform != "win32" or sys.maxsize < 2**32:
+    raise SystemExit("Use Python x64 on Windows")
+root = Path(__file__).resolve().parent.parent
+os.chdir(root)
+args = [
+    "main.py",
+    "--name=AKI",
+    "--windowed",
+    "--onedir",
+    "--noconfirm",
+    "--noupx",
+    "--clean",
+    "--add-data=aki/phone.html;aki",
+    "--collect-all=vosk",
+    "--collect-all=sherpa_onnx",
+    "--collect-all=llama_cpp",
+    "--collect-all=_sounddevice_data",
+    "--collect-all=uvicorn",
+    "--hidden-import=win32crypt",
+    "--hidden-import=win32timezone",
+    "--hidden-import=pycaw.pycaw",
+    "--exclude-module=pytest",
+    "--exclude-module=tkinter",
+    "--exclude-module=PySide6.QtQml",
+    "--exclude-module=PySide6.QtQuick",
+    "--exclude-module=PySide6.QtWebEngineCore",
+    "--copy-metadata=llama-cpp-python",
+    "--copy-metadata=torch",
+    "--copy-metadata=vosk",
+]
+if (root / "installer/aki.ico").exists():
+    args.append("--icon=installer/aki.ico")
+import PySide6
+
+for dll in Path(PySide6.__file__).parent.glob("msvcp140*.dll"):
+    args.append(f"--add-binary={dll};.")
+run(args)
+
+
+def notices():
+    """Carry third-party notices alongside the dynamic libraries."""
+    import importlib.metadata as metadata
+    import shutil
+
+    destination = root / "dist" / "AKI" / "licenses"
+    shutil.copytree(root / "licenses", destination, dirs_exist_ok=True)
+    license_file = Path(sys.base_prefix) / "LICENSE.txt"
+    if license_file.exists():
+        shutil.copyfile(license_file, destination / "Python.txt")
+    for dist in metadata.distributions():
+        for file in dist.files or ():
+            if not any(".dist-info" in s for s in file.parts):
+                continue
+            if ".." in file.parts or file.is_absolute():
+                continue
+            if not (
+                file.name.lower().startswith(
+                    ("license", "copyright", "notice", "copying")
+                )
+                or "licenses" in file.parts
+            ):
+                continue
+            original = Path(dist.locate_file(file))
+            if original.is_file():
+                dest = destination / file
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(original, dest)
+
+
+notices()
+
+from verify import verify_package
+
+verify_package(root)

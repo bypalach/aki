@@ -1,0 +1,163 @@
+"""AKI Windows entrypoint and frozen-binary diagnostics."""
+
+import sys, os, traceback, tempfile, multiprocessing
+from contextlib import closing
+from pathlib import Path
+
+
+def smoke(app, output, models=None):
+    from aki.ui import Window, PAGES
+    from aki.storage import Store
+    from aki.profile import unit
+    from aki.voice import vad
+    import numpy as np
+
+    def log(s):
+        with output.open("a", encoding="utf-8") as f:
+            print(s, file=f)
+
+    with tempfile.TemporaryDirectory() as tmp, closing(Store(tmp)) as db:
+        w = Window(db, boot=False)
+        w.show()
+        app.processEvents()
+        for i in range(len(PAGES)):
+            if i != 7:
+                w.navigate(i)
+        w.navigate(0)
+        w.core.t0 -= 5
+        app.processEvents()
+        if not w.grab().save(str(output.with_suffix(".png"))):
+            raise RuntimeError("capture failed")
+        if w.engine.run("Посчитай 6 * 7") != "42":
+            raise RuntimeError("router failed")
+        timer_answer = w.engine.run("Таймер на одну минуту")
+        if not timer_answer.startswith("Напомню") or len(db.rows("alarm")) != 1:
+            raise RuntimeError("timer locale: " + timer_answer)
+        log("OK Qt / SQLite / router / timer")
+        if os.name == "nt":
+            import win32crypt, win32gui, pycaw.pycaw, win32com.client  # noqa: F401
+
+            for _ in range(3):
+                w.profile.enroll(
+                    np.ones(74000, dtype="f") * 0.1,
+                    dict(spk_frames=350, spk=np.ones(128)),
+                )
+            if not np.allclose(w.profile.load(), unit(np.ones(128))):
+                raise RuntimeError("DPAPI round trip")
+            w.profile.reset()
+            log("OK Win32 / DPAPI")
+        import vosk, sherpa_onnx, llama_cpp, uvicorn  # noqa: F401
+
+        if os.name == "nt":
+            import sounddevice  # noqa: F401
+        from aki import mobile
+
+        if not Path(mobile.__file__).with_name("phone.html").exists():
+            raise RuntimeError("phone.html")
+        log("OK Vosk / Sherpa / llama.cpp / FastAPI")
+        if "--check-panel" in sys.argv:
+            import socket, requests
+
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            service = w.mobile
+            try:
+                code = service.start("127.0.0.1", port)
+                with requests.Session() as client:
+                    client.trust_env = False
+                    client.verify = str(db.root / "phone-cert.pem")
+                    token = client.post(
+                        service.url + "/pair", data=code, timeout=6
+                    ).json()["token"]
+                    reply = client.post(
+                        service.url + "/command",
+                        data="посчитай 7*6".encode(),
+                        headers={"Authorization": "Bearer " + token},
+                        timeout=6,
+                    )
+                    if reply.json()["answer"] != "42":
+                        raise RuntimeError("panel response")
+                log("OK HTTPS / pairing / command")
+            finally:
+                service.stop()
+                if service.thread:
+                    service.thread.join(5)
+        import torch
+
+        log("OK torch " + torch.__version__)
+        if models:
+            w.voice.root = w.voice.rec.root = Path(models)
+            from aki.voice import resample
+
+            audio = resample(
+                w.voice.render("Аки, открой пожалуйста браузер и покажи погоду."), 24000
+            )
+            detector = vad(w.voice.root)
+            for i in range(0, len(audio), 512):
+                detector.accept_waveform(audio[i : i + 512])
+            detector.flush()
+            if detector.empty():
+                raise RuntimeError("Silero VAD")
+            result = w.voice.rec.decode(audio)
+            if not result.get("text") or len(result.get("spk", [])) != 128:
+                raise RuntimeError("ASR")
+            log("OK Silero / VAD / ASR / speaker • " + result["text"])
+        w.hide()
+        w.floating.close()
+    log("PASS")
+    return 0
+
+
+def main():
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    test = "--self-test" in sys.argv
+    if test:
+        output = Path(sys.argv[sys.argv.index("--self-test") + 1])
+        output.write_text("AKI diagnostics\n", encoding="utf-8")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from PySide6.QtCore import QLockFile
+        from aki.ui import Window
+        from aki.art import STYLE
+        from aki.storage import Store, home
+
+        app = QApplication([sys.argv[0]])
+        app.setStyle("Fusion")
+        app.setStyleSheet(STYLE)
+        app.setApplicationName("AKI")
+        if test:
+            return smoke(
+                app,
+                output,
+                sys.argv[sys.argv.index("--check-models") + 1]
+                if "--check-models" in sys.argv
+                else None,
+            )
+        root = home()
+        root.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(root / "desktop.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(50):
+            QMessageBox.information(
+                None, "AKI", "AKI уже запущен. Проверьте системный трей."
+            )
+            return 0
+        w = Window(Store(root))
+        w.show()
+        return app.exec()
+    except Exception:
+        if test:
+            with output.open("a", encoding="utf-8") as f:
+                traceback.print_exc(file=f)
+            return 1
+        raise
+
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+    sys.exit(main())

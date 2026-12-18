@@ -1,0 +1,184 @@
+"""Deterministic Russian intent patterns. No model imports."""
+
+from urllib.parse import quote_plus, urlsplit
+import re
+from .windows import Desktop, MEDIA, KEYS
+from .hardware import status, detailed
+
+SITES = {
+    "ютуб": "https://www.youtube.com/",
+    "github": "https://github.com/",
+    "гитхаб": "https://github.com/",
+    "яндекс": "https://ya.ru/",
+    "гугл": "https://google.com/",
+    "википедию": "https://ru.wikipedia.org/",
+}
+YT = r"(?:youtube|ютуб(?:чик|е|а)?|ютюб|ю туб|ютьюб|you tube)"
+OPEN = r"(?:открой|запусти|зайди на|перейди на|включи|открыть|хочу посмотреть видео на) (?:(?:мне|там|пожалуйста|сайт) )*"
+NUM = {
+    "ноль": 0,
+    "один": 1,
+    "одна": 1,
+    "одну": 1,
+    "две": 2,
+    "два": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+    "одиннадцать": 11,
+    "двенадцать": 12,
+    "тринадцать": 13,
+    "четырнадцать": 14,
+    "пятнадцать": 15,
+    "шестнадцать": 16,
+    "семнадцать": 17,
+    "восемнадцать": 18,
+    "девятнадцать": 19,
+    "двадцать": 20,
+    "тридцать": 30,
+    "сорок": 40,
+    "пятьдесят": 50,
+    "шестьдесят": 60,
+    "семьдесят": 70,
+    "восемьдесят": 80,
+    "девяносто": 90,
+    "сто": 100,
+}
+
+
+def number(s):
+    if s.isdigit():
+        n = int(s)
+    elif s in NUM:
+        n = NUM[s]
+    else:
+        a, _, b = s.partition(" ")
+        if NUM.get(a, 0) < 20 or NUM[a] % 10 or not 1 <= NUM.get(b, 0) <= 9:
+            raise ValueError("Уточните число.")
+        n = NUM[a] + NUM[b]
+    if not 0 <= n <= 100:
+        raise ValueError("Допустимо от 0 до 100.")
+    return n
+
+
+def choices(d):
+    return "|".join(map(re.escape, d))
+
+
+def safe_url(s):
+    u = urlsplit(s)
+    if (
+        u.scheme != "https"
+        or not u.hostname
+        or u.username
+        or u.password
+        or re.search(r"[\s\\]", s)
+    ):
+        raise ValueError("Нужна ссылка HTTPS.")
+    return s
+
+
+def install(e, d=None):
+    d = d or Desktop(e.db)
+    e.desktop = d
+    reg = e.register
+    reg(
+        "status",
+        r"состояние (?:пк|компьютера)|загрузка (?:процессора|цп)|сколько (?:свободной памяти|места на диске)|статус|нагрузка|использование памяти",
+        lambda m: status(e.db.root),
+        "Состояние компьютера",
+    )
+    reg(
+        "monitor",
+        r"покажи процессы|подробная нагрузка|скорость сети|загрузка видеокарты",
+        lambda m: detailed(e.db.root),
+        "Покажи процессы",
+        remote=False,
+    )
+    reg("media", choices(MEDIA), lambda m: d.keys(MEDIA[m[0]]), "Следующий трек")
+    reg("keys", choices(KEYS), lambda m: d.keys(*KEYS[m[0]]), "Открой новую вкладку", 2)
+    reg(
+        "window",
+        r"(?:сверни|разверни|закрой) (?:это |активное )?окно",
+        lambda m: d.window(m[0]),
+        "Закрой это окно",
+        2,
+    )
+    reg(
+        "power",
+        r"(?:выключи|перезагрузи|заблокируй) (?:компьютер|пк|ноутбук)|переведи компьютер в спящий режим",
+        lambda m: d.power(m[0]),
+        "Заблокируй компьютер",
+        3,
+    )
+    pct = r"(\d{1,3}|[а-я]+(?: [а-я]+)??)(?: ?%| процент(?:ов|а)?)?"
+    reg(
+        "volume",
+        r"(?:(?:сделай|поставь|установи|измени) )?(?:громкость|звук) (?:на )?" + pct,
+        lambda m: d.volume(number(m[1])),
+        "Громкость на 40 процентов",
+    )
+    reg(
+        "sound",
+        r"(?:сделай )?(?:по)?(?:тише|громче)|выключи звук|включи звук|без звука",
+        lambda m: d.volume(m[0]),
+        "Сделай потише",
+    )
+    reg(
+        "brightness",
+        r"(?:(?:установи|сделай) )?яркость (?:на )?" + pct,
+        lambda m: d.brightness(number(m[1])),
+        "Яркость 50%",
+        remote=False,
+    )
+
+    def go(url, where="browser"):
+        result = d.site(url)
+        e.context = where
+        return result
+
+    reg("youtube", OPEN + YT, lambda m: go(SITES["ютуб"], "youtube"), "Открой YouTube")
+
+    def search(m):
+        kind = m[1] or ""
+        q = quote_plus(m[2])
+        if kind == "там" and e.context == "youtube" or re.search(YT, kind):
+            return go("https://www.youtube.com/results?search_query=" + q, "youtube")
+        return go(
+            "https://www.google.com/search?"
+            + ("tbm=isch&" if kind in ("картинки", "изображения") else "")
+            + "q="
+            + q
+        )
+
+    reg(
+        "search",
+        r"(?:найди|поищи|загугли|ищи) (?:(там|(?:видео )?на "
+        + YT
+        + r"|картинки|изображения|в интернете|информацию о) )?(.+)",
+        search,
+        "Найди на ютубе музыку",
+    )
+
+    def app(m):
+        name = re.sub("^браузер(?:а|ов|ом)$", "браузер", m[1])
+        if name in SITES:
+            return go(SITES[name])
+        if name in e.db.get("sites", {}):
+            return go(safe_url(e.db.get("sites")[name]))
+        if name == "браузер":
+            for _, fact, *_ in e.db.rows("memory"):
+                if v := re.fullmatch("(?:мой )?любимый браузер (.+)", fact.lower()):
+                    name = v[1]
+                    break
+        res = d.app(name)
+        if m[1] == "браузер":
+            e.context = "browser"
+        return res
+
+    reg("app", OPEN + r"(.{1,90})", app, "Открой браузер")

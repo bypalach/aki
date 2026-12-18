@@ -1,0 +1,33 @@
+"""Compare the project's modules inside the frozen PYZ with the current sources."""
+
+from pathlib import Path
+from types import CodeType
+from PyInstaller.archive.readers import CArchiveReader
+
+
+def stable(code):
+    if isinstance(code, CodeType):
+        return (
+            code.co_code,
+            code.co_names,
+            code.co_varnames,
+            tuple(map(stable, code.co_consts)),
+        )
+    return code
+
+
+def verify_package(root):
+    arc = CArchiveReader(str(root / "dist/AKI/AKI.exe"))
+    pyz = arc.open_embedded_archive("PYZ.pyz")
+    bad = []
+    for p in sorted((root / "aki").glob("*.py")):
+        name = "aki" if p.stem == "__init__" else "aki." + p.stem
+        if stable(pyz.extract(name)) != stable(compile(p.read_bytes(), str(p), "exec")):
+            bad.append(name)
+    if bad:
+        raise RuntimeError("Outdated frozen modules: " + ", ".join(bad))
+    print("All AKI modules match the source tree.")
+
+
+if __name__ == "__main__":
+    verify_package(Path(__file__).resolve().parent.parent)

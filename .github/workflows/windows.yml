@@ -1,0 +1,33 @@
+name: AKI Windows x64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements-win311.txt
+      - name: Test and build for personal use
+        shell: pwsh
+        run: ./installer/build.ps1 -Python (Get-Command python.exe).Source -UsePortableInno
+      - name: Save local build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: AKI-Windows-x64
+          path: |
+            dist/AKI/
+            dist/AKI-Setup.exe
+            dist/AKI-Setup.exe.sha256
+            dist/diagnostics.*
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,154 @@
+"""Guided first run reuses live controls and leaves downloads off until chosen."""
+
+from PySide6.QtCore import QTimer, Qt, QPropertyAnimation
+from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect
+from .art import Core
+
+STEPS = [
+    (
+        0,
+        "Добро пожаловать, Палач",
+        "Голосовые функции включаются вручную. Без моделей можно сразу вводить команды с клавиатуры.",
+    ),
+    (
+        7,
+        "Проверка оборудования",
+        "AKI проверит процессор, память и доступное место. Для работы достаточно CPU.",
+    ),
+    (
+        6,
+        "Микрофон и динамики",
+        "Выберите устройства. Постоянный захват по умолчанию выключен.",
+    ),
+    (
+        6,
+        "Голос ответа",
+        "Выберите голос ниже. Для Windows нужен установленный русский голос, для Silero — отдельная загрузка.",
+    ),
+    (
+        9,
+        "Загрузка речи",
+        "Скачайте речь RU, диктора и Silero VAD. Для нейросинтеза добавьте Silero TTS. Дождитесь завершения.",
+    ),
+    (
+        6,
+        "Голосовой профиль",
+        "Нажмите «Записать образец» три раза и каждый раз произнесите разную фразу. Сохраняется только зашифрованный вектор.",
+    ),
+    (
+        11,
+        "Режим работы",
+        "Проверьте рекомендованный режим. Экономичный снижает частоту кадров и число потоков ИИ.",
+    ),
+    (
+        9,
+        "Диалоговая модель",
+        "Выберите и скачайте одну Qwen3 для общения. Обычные команды работают без неё.",
+    ),
+    (
+        6,
+        "Активация",
+        "Кнопка и Ctrl+Space слушают одну фразу. Для постоянного режима нажмите «Слушать по имени». Свободное обращение включается отдельно.",
+    ),
+    (
+        0,
+        "Тестовая команда",
+        "Введите «Который час?» или нажмите кнопку примера. Завершить настройку можно и без микрофона.",
+    ),
+]
+
+
+def setup(w):
+    from .ui import button, label, column, row
+
+    card = QFrame()
+    card.setObjectName("panel")
+    l = column(card, 4)
+    title = label("", "tag")
+    body = label("", "muted", True)
+    w.layout_right.insertWidget(1, card)
+
+    def step(i):
+        if i >= len(STEPS):
+            w.db.set("onboarded", True)
+            card.hide()
+            w.navigate(0)
+            return
+        w.step = i
+        page, name, details = STEPS[i]
+        w.navigate(page)
+        title.setText(f"{i + 1:02} / 10    " + name.upper())
+        body.setText(details)
+        prev.setEnabled(i > 0)
+        nxt.setText("Завершить" if i == 9 else "Далее")
+        card.show()
+        if i == 3:
+            w.stack.widget(page).ensureWidgetVisible(w.speaker_choice)
+        if i == 5:
+            w.stack.widget(page).ensureWidgetVisible(w.sample_info)
+        if i == 7:
+            w.stack.widget(page).ensureWidgetVisible(w.llm_choice)
+
+    prev = button("Назад", lambda: step(w.step - 1), "chip")
+    nxt = button("Далее", lambda: step(w.step + 1), "action")
+    l.addWidget(
+        row(title, None, button("Пропустить", lambda: step(10), "chip"), prev, nxt)
+    )
+    l.addWidget(body)
+    card.hide()
+    w.wizard = step
+    w.pages[11].addWidget(button("Повторить мастер настройки", lambda: step(0)))
+
+
+def startup(w):
+    from .ui import button, label, column
+
+    def ready():
+        w.stack.setCurrentIndex(0)
+        if not w.db.get("onboarded"):
+            w.wizard(0)
+        if w.db.get("speak", False):
+            w.voice.speak(w.greeting())
+        if w.db.get("listen_start", False) and not w.db.get("hard_mute", False):
+            w.toggle_mic("continuous")
+
+    if not w.db.get("splash", True) or not w.db.get("anim", True):
+        ready()
+        return
+    splash = QFrame(w)
+    splash.setStyleSheet("QFrame#intro{background:#08090C}")
+    splash.setObjectName("intro")
+    splash.setGeometry(w.rect())
+    inner = column(splash, 50)
+    core = Core()
+    inner.addWidget(core, 1)
+    status = label("Проверка компонентов…", "tag")
+    status.setAlignment(Qt.AlignCenter)
+    inner.addWidget(status)
+
+    def close():
+        if splash.isHidden():
+            return
+        splash.hide()
+        core.timer.stop()
+        ready()
+
+    inner.addWidget(button("Пропустить", close, "chip"))
+    splash.show()
+    splash.raise_()
+    effect = QGraphicsOpacityEffect(splash)
+    splash.setGraphicsEffect(effect)
+    fade = QPropertyAnimation(effect, b"opacity", splash)
+    fade.setDuration(450)
+    fade.setStartValue(1.0)
+    fade.setEndValue(0.0)
+    fade.finished.connect(close)
+    QTimer.singleShot(
+        950,
+        lambda: status.setText(
+            "Хранилище готово  •  "
+            + str(sum(not b.isEnabled() for b in w.model_buttons.values()))
+            + " моделей на диске"
+        ),
+    )
+    QTimer.singleShot(1550, fade.start)
