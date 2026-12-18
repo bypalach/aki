@@ -114,3 +114,37 @@ def test_limits(e):
     ):
         e.run(s)
     assert not e.desktop.calls
+
+
+def test_unpunctuated_speech(e):
+    assert (
+        e.run(
+            "слушай аки открой дискорд запусти игру и сделай громкость на сорок процентов",
+            "voice",
+        )
+        == "ok\nok\nok"
+    )
+    assert e.desktop.calls == [("app", "дискорд"), ("app", "игру"), ("volume", 40)]
+
+
+def test_payload_after_a_sequence_is_not_a_command(e):
+    e.run("Открой браузер, найди погода и открой блокнот")
+    assert e.desktop.calls[0] == ("app", "браузер")
+    assert len(e.desktop.calls) == 2 and e.desktop.calls[1][0] == "site"
+    assert e.desktop.calls[1][1].startswith("https://www.google.com/search?")
+
+
+def test_spoken_compound_weather(e):
+    e.register("weather", "покажи погоду", lambda m: "Прогноз", "Покажи погоду")
+    response = e.run("Аки открой пожалуйста браузер и покажи погоду", "voice")
+    assert response == "ok\nПрогноз" and e.desktop.calls == [("app", "браузер")]
+
+
+@pytest.mark.parametrize(
+    "name", ["блокнота", "калькулятора", "браузером", "браузеров", "браузеры"]
+)
+def test_asr_app_inflection(e, name):
+    e.run("открой " + name, "voice")
+    assert e.desktop.calls in [
+        [("app", x)] for x in ["калькулятор", "блокнот", "браузер"]
+    ]

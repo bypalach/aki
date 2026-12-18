@@ -121,3 +121,13 @@ def test_vision_closes_llama_without_context_manager(tmp_path, monkeypatch, fail
         assert vision.describe(engine, "data:image/jpeg;base64,AA==") == "Тестовый кадр"
     Session.close.assert_called_once()
     assert not engine.desktop.mock_calls
+
+
+def test_partial_never_reveals_internal_tags():
+    from aki.intelligence import visible_answer
+
+    sample = "<think>закрытое содержимое</think>Открытый ответ"
+    for i in range(1, len(sample) + 1):
+        assert "Открытый ответ".startswith(visible_answer(sample[:i], partial=True))
+    with pytest.raises(ValueError):
+        visible_answer(sample[:19])

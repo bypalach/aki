@@ -18,7 +18,17 @@ def stable(code):
 
 
 def verify_package(root):
-    arc = CArchiveReader(str(root / "dist/AKI/AKI.exe"))
+    from PyInstaller.utils.win32.winmanifest import read_manifest_from_executable
+    from xml.etree import ElementTree
+
+    exe = root / "dist/AKI/AKI.exe"
+    manifest = ElementTree.fromstring(read_manifest_from_executable(str(exe)))
+    if (
+        manifest.findtext(".//{*}activeCodePage") != "UTF-8"
+        or manifest.find(".//{*}requestedExecutionLevel").get("level") != "asInvoker"
+    ):
+        raise RuntimeError("Missing UTF-8 / asInvoker application manifest")
+    arc = CArchiveReader(str(exe))
     pyz = arc.open_embedded_archive("PYZ.pyz")
     bad = []
     entrypoint = root / "main.py"

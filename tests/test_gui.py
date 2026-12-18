@@ -220,3 +220,148 @@ def test_error_timers_stop_with_window(qtbot, tmp_path, qapp):
     assert w.error_timer.isActive() and w.notice_timer.isActive()
     w.close()
     assert not w.error_timer.isActive() and not w.notice_timer.isActive()
+
+
+def test_select_voice_zip_and_model_disk(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from unittest.mock import Mock
+
+    file = tmp_path / "Голосовой набор.zip"
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(file), ""))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+    loader = Mock()
+    monkeypatch.setattr("aki.ui.download_model", loader)
+    imported = Mock(side_effect=lambda _, archive, signal: signal(12, 12))
+    monkeypatch.setattr("aki.ui.install_pack", imported)
+    w = Window(Store(tmp_path / "data"), boot=False)
+    qtbot.addWidget(w)
+    w.local_pack_button.click()
+    qtbot.waitUntil(lambda: not w.downloading)
+    assert imported.call_args.args[:2] == (w.voice.root, file)
+    assert w.progress.value() == 100 and "SHA-256" in w.model_status.text()
+    loader.assert_not_called()
+    w.choose_models_button.click()
+    assert w.db.get("model_directory") == str(tmp_path / "AKI-models")
+    assert "следующем" in w.folder_info.text()
+    assert w.engine.ai.models_root == w.db.root / "models"
+    w.default_models_button.click()
+    assert not w.db.get("model_directory") and "следующем" not in w.folder_info.text()
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_streamed_dialog(qtbot, tmp_path, clear):
+    import threading
+    from unittest.mock import Mock
+
+    gate = threading.Event()
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    w.navigate(1)
+    model = Mock()
+    w.engine.ai.load = lambda: model
+
+    def parts():
+        for text in ["<th", "ink>Скрытая часть", "</think>", "Ответ 🎧"]:
+            yield {"choices": [{"delta": {"content": text}}]}
+        gate.wait(3)
+        yield {"choices": [{"delta": {"content": " готов."}}]}
+
+    model.create_chat_completion.return_value = parts()
+    w.submit("Объясни термин")
+    try:
+        qtbot.waitUntil(lambda: "Ответ 🎧" in w.dialog.toPlainText(), timeout=2000)
+        assert w.busy and "Скрытая" not in w.dialog.toPlainText()
+        if clear:
+            w.clear_chat()
+    finally:
+        gate.set()
+    qtbot.waitUntil(lambda: not w.busy)
+    if clear:
+        assert w.dialog.toPlainText() == "" and not w.engine.chat.history
+    else:
+        assert w.dialog.toPlainText().count("Ответ") == 1
+        assert (
+            w.reply.text() == "Ответ 🎧 готов."
+            and "Скрытая" not in w.dialog.toPlainText()
+        )
+
+
+def test_mail_editor_offline(qtbot, tmp_path, qapp, monkeypatch):
+    from aki import mail
+    from PySide6.QtWidgets import QPushButton, QLineEdit, QPlainTextEdit
+    from PySide6.QtCore import QTimer
+    from unittest.mock import Mock
+
+    network = Mock(side_effect=AssertionError())
+    monkeypatch.setattr(mail.smtplib, "SMTP_SSL", network)
+    saved = []
+    monkeypatch.setattr(mail, "save", lambda _, data: saved.append(data))
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+
+    def fill():
+        dlg = qapp.activeModalWidget()
+        try:
+            fields = dlg.findChildren(QLineEdit)
+            assert fields[2].echoMode() == QLineEdit.Password
+            for line, text in zip(
+                fields,
+                ["smtp.example.invalid", "sender@example.invalid", "sample-only"],
+            ):
+                line.setText(text)
+            dlg.findChild(QPlainTextEdit).setPlainText("СЕБЕ = inbox@example.invalid")
+            next(
+                b for b in dlg.findChildren(QPushButton) if b.text() == "Сохранить"
+            ).click()
+        finally:
+            if dlg.isVisible():
+                dlg.reject()
+
+    QTimer.singleShot(0, fill)
+    mail.configure(w)
+    assert saved[0]["people"] == {"себе": "inbox@example.invalid"}
+    network.assert_not_called()
+
+
+def test_capture_cancel_and_reuse(qtbot, tmp_path, monkeypatch):
+    from PIL import Image
+    from unittest.mock import Mock
+
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    w.show()
+    w.engine.confirm = lambda *_: True
+    capture = Mock(side_effect=lambda: Image.new("RGB", (16, 16)))
+    monkeypatch.setattr("PIL.ImageGrab.grab", capture)
+    for i in range(4):
+        w.submit("Сделай снимок экрана")
+        qtbot.waitUntil(lambda: w.capture_timer.isActive())
+        assert not w.isVisible()
+        if i % 2 == 0:
+            w.stop_work()
+        qtbot.waitUntil(lambda: not w.busy)
+        assert w.isVisible() and not w.hidden_for_capture
+        assert not w.capture_timer.isActive() and w.capture_gate is None
+    assert capture.call_count == 2
+    assert len(list((tmp_path / "Documents").glob("*.png"))) == 2
+
+
+def test_guide_examples_and_recorder_confirmation(qtbot, tmp_path):
+    from unittest.mock import Mock
+
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    for name, skill in w.engine.skills.items():
+        assert w.engine.match(skill.example)[0] is skill, (name, skill.example)
+    w.voice.record = Mock(return_value="recorded")
+    w.engine.desktop = Mock()
+    w.engine.confirm = Mock(return_value=False)
+    text = "Включи диктофон на тридцать секунд"
+    assert w.engine.run(text, "phone") == "Недоступно из этого источника."
+    assert w.engine.run(text, "voice") == "Отменено."
+    w.engine.confirm.assert_called_once_with(3, text)
+    w.voice.record.assert_not_called()
+    w.engine.confirm.return_value = True
+    assert w.engine.run(text) == "recorded"
+    w.voice.record.assert_called_once_with(30)
+    assert not w.engine.desktop.mock_calls

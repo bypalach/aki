@@ -95,6 +95,12 @@ def smoke(app, output, models=None):
                 service.stop()
                 if service.thread:
                     service.thread.join(5)
+        if "--check-document" in sys.argv:
+            from aki.documents import read_document
+
+            document = Path(sys.argv[sys.argv.index("--check-document") + 1])
+            sample = read_document(document)
+            log(f"OK document / {document.suffix} / {len(sample)} characters")
         if "--check-llm" in sys.argv:
             db.set("mode", "Экономичный")
             db.set("llm", "Qwen3 1.7B")

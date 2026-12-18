@@ -9,6 +9,30 @@ from .conversation import Conversation
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
 
 
+CHAIN_VOICE = {"app", "youtube", "media", "sound", "volume", "brightness"}
+CHAIN = CHAIN_VOICE | {
+    "window",
+    "power",
+    "keys",
+    "time",
+    "date",
+    "status",
+    "monitor",
+    "mute_mic",
+    "sleep",
+    "wake",
+    "eco",
+    "quiet",
+    "hello",
+    "scenario",
+}
+BOUNDARY = re.compile(
+    r"(?P<join>,\s*(?:и )?| и (?:затем )?| потом | затем )(?=(?:открой|запусти|сделай|поставь|закрой|выключи|включи|найди|установи|перезагрузи|зайди|покажи|скажи|запиши|напомни|добавь|прочитай|отправь|напечатай|посчитай|усни)\b)"
+    r"|(?P<gap> )(?=(?:открой|запусти|сделай|поставь|установи)\b)",
+    re.I,
+)
+
+
 def clean(s):
     return " ".join(s.strip(" ,.!?").lower().replace("ё", "е").split())
 
@@ -28,6 +52,7 @@ class Skill:
     level: int
     remote: bool
     example: str
+    prepare: object = None
 
 
 class Engine:
@@ -43,6 +68,7 @@ class Engine:
         self.stop = lambda: None
         self.mute = lambda: None
         self.ai = None
+        self.partial = None
         self.state = lambda state: None
         self.register(
             "time",
@@ -105,21 +131,66 @@ class Engine:
         self.sleeping = value
         return "Спящий режим." if value else "Слушаю."
 
-    def register(self, name, pattern, fn, example, level=1, remote=True):
-        if name in self.skills or level not in (1, 2, 3):
+    def register(
+        self, name, pattern, fn, example, level=1, remote=True, *, prepare=None
+    ):
+        if (
+            name in self.skills
+            or level not in (1, 2, 3)
+            or prepare is not None
+            and level == 1
+        ):
             raise ValueError(name)
         self.skills[name] = Skill(
-            name, re.compile(pattern), fn, level, remote and level == 1, example
+            name,
+            re.compile(pattern),
+            fn,
+            level,
+            remote and level == 1,
+            example,
+            prepare,
         )
 
     def match(self, s):
         s = clean(activate(s, True))
         s = re.sub(r"^(?:теперь |пожалуйста[, ]+|можешь |давай )+", "", s)
         s = re.sub(r"[, ]+пожалуйста$", "", s)
+        # The generic app launcher also matches "включи …". Named skills
+        # registered later (in particular the consent-gated recorder) take priority.
+        fallback = None, None
         for sk in tuple(self.skills.values()):
             if m := sk.pattern.fullmatch(s):
+                if sk.name == "app":
+                    fallback = sk, m
+                    continue
                 return sk, m
-        return None, None
+        return fallback
+
+    def split_sequence(self, text, source):
+        """Speech often lacks commas. Split only after a self-contained intent.
+
+        Once a note, message, search, dictation or other open-ended payload
+        starts, every remaining word is data, even across later separators.
+        """
+        if source == "model":
+            return [text]
+        parts = []
+        start = 0
+        for boundary in BOUNDARY.finditer(text):
+            implicit = boundary.lastgroup == "gap"
+            if implicit and source != "voice":
+                continue
+            piece = text[start : boundary.start()]
+            intent, _ = self.match(piece)
+            if implicit and (not intent or intent.name not in CHAIN_VOICE):
+                continue
+            if not intent or intent.name not in CHAIN:
+                break
+            parts.append(piece)
+            if len(parts) >= 10:
+                return [*parts, text[boundary.end() :]]
+            start = boundary.end()
+        return [*parts, text[start:]]
 
     def run(self, s, source="local", depth=0):
         if source not in ("local", "voice", "phone", "model"):
@@ -134,35 +205,7 @@ class Engine:
             s = activate(s, True)
             if self.sleeping and clean(s) not in ("проснись", "пробудись"):
                 return ""
-            parts = (
-                re.split(
-                    r"(?:,\s*(?:и )?| и (?:затем )?| потом | затем )(?=(?:открой|запусти|сделай|поставь|закрой|выключи|включи|найди|установи|перезагрузи|зайди)\b)",
-                    s,
-                    flags=re.I,
-                )
-                if not re.match(
-                    "(?:напечатай|введи текст|скопируй в буфер|запомни|напиши|запиши|заметка|скажи|прочитай|найди|поищи|напомни)",
-                    s,
-                    re.I,
-                )
-                else [s]
-            )
-            if len(parts) > 1:
-                first, _ = self.match(parts[0])
-                if not first or first.name in (
-                    "note",
-                    "task",
-                    "appointment",
-                    "read_aloud",
-                    "dictate",
-                    "clipwrite",
-                    "remember",
-                    "timer",
-                    "search",
-                    "digest",
-                    "wiki",
-                ):
-                    parts = [s]
+            parts = self.split_sequence(s, source)
             if len(parts) > 10:
                 return "Слишком много действий."
             replies = []
@@ -172,6 +215,8 @@ class Engine:
                         replies.append("Отменено.")
                     break
                 replies.append(self.single(part, source, depth))
+                if self.sleeping:
+                    break
             return "\n".join(filter(None, replies))
 
     def single(self, s, source, depth):
@@ -206,16 +251,9 @@ class Engine:
                 detail += "\nОкно • " + target[1][:150]
                 if name == "dictate":
                     detail += "\nТекст заменит содержимое буфера обмена."
-            if (sk.level > 1 or source == "model") and not self.confirm(
-                sk.level, detail
-            ):
-                return "Отменено."
-            if self.cancel.is_set():
-                return "Отменено."
-            if target:
-                focus(target)
-            self.state("Выполнение")
             if name in (
+                "timer",
+                "send_mail",
                 "dictate",
                 "clipwrite",
                 "remember",
@@ -230,6 +268,17 @@ class Engine:
                     restored = re.fullmatch(sk.pattern.pattern, original[pos:], re.I)
                     if restored:
                         m = restored
+            if sk.prepare is not None:
+                detail, m = sk.prepare(m)
+            if (sk.level > 1 or source == "model") and not self.confirm(
+                sk.level, detail
+            ):
+                return "Отменено."
+            if self.cancel.is_set():
+                return "Отменено."
+            if target:
+                focus(target)
+            self.state("Выполнение")
             result = sk.fn(m) if name != "scenario" else sk.fn(m, source, depth)
             status = (
                 "частично"

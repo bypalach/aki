@@ -58,7 +58,7 @@ print(engine.run("Аки, какой день недели?"))
 - Тест браузера включается переменной AKI_BROWSER с полным путём к Chromium при наличии пакета playwright. Он использует временный TLS-сертификат с привязкой публичного ключа, доступ только через 127.0.0.1 и тестовую БД. Проверяется верстка 320, 360, 390, 430 px.
 - `AKI.exe --self-test C:\Temp\result.txt` создаёт текстовый отчёт и снимок окна рядом с ним. Каталог должен существовать. Статус PASS и код выхода 0 означают успешную проверку. Для полного аудиотеста добавьте `--check-models "путь к каталогу моделей"`. Нужны модели Vosk, VAD и Silero TTS, сетевых загрузок тест не делает.
 - Тестовая сборка в этой сессии выполнена Windows-версиями PyInstaller и ISCC через Wine, отдельно от PowerShell-сценария. Перед выпуском для повседневного использования повторите на чистой Windows 11. Контрольный список — в PROGRESS.md.
-- Для ручного обновления после проверки исходников версия меняется одновременно в aki/__init__.py, pyproject.toml, installer/installer.iss и CHANGELOG.md. Рабочий процесс не публикует releases и не меняет содержимое репозитория.
+- Для ручного обновления после проверки исходников версия меняется одновременно в aki/__init__.py, pyproject.toml, installer/installer.iss, installer/AKI.manifest и CHANGELOG.md. Рабочий процесс не публикует releases и не меняет содержимое репозитория.
 
 ## Проверки на реальном движке
 
@@ -94,7 +94,7 @@ if ($Run.ExitCode -ne 0) { throw "AKI self-test failed" }
 |---|---|
 | [Vosk](https://alphacephei.com/vosk/models), [пример диктора](https://github.com/alphacep/vosk-api/blob/master/python/example/test_speaker.py) | small-ru-0.22 и spk-0.4 под Apache-2.0. Один речевой декодер выдаёт слова с уверенностью и x-вектор. Короткие реплики менее надёжны |
 | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Silero VAD](https://github.com/snakers4/silero-vad) | Запуск ONNX VAD на CPU с частотой 16 кГц, веса MIT |
-| [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц, CC BY-NC 4.0. Личное некоммерческое применение |
+| [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц, В описании указана CC BY-NC, [полный текст лицензии](https://github.com/snakers4/silero-models/blob/master/LICENSE) содержит условие ShareAlike. Учтена CC BY-NC-SA 4.0. Только некоммерческое применение |
 | [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF), [4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF), [8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) | Мультиязычные GGUF под Apache-2.0. На всех трёх размерах проверены русский запрос на перевод и разбор действия. Возможны фактические ошибки |
 | [Qwen2.5-VL](https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF) | Экспериментальный визуальный анализ, Apache-2.0 по карточке модели |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | Локальный вывод через Python-интерфейс. Без сервера чата и внешних ключей |

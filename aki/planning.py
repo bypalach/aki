@@ -7,6 +7,57 @@ from .basic import NUM, number
 GENITIVE = "первого второго третьего четвертого пятого шестого седьмого восьмого девятого десятого одиннадцатого двенадцатого".split()
 
 
+PERIODS = {
+    "четверть часа": 900,
+    "полчаса": 1800,
+    "половину часа": 1800,
+    "пол часа": 1800,
+    "полтора часа": 5400,
+    "полторы минуты": 90,
+    "час": 3600,
+    "минуту": 60,
+    "секунду": 1,
+}
+DURATION = re.compile(
+    r"(?:(?P<fixed>"
+    + "|".join(PERIODS)
+    + r")|(?P<n>\d{1,7}|[а-я]+(?: [а-я]+)??) (?P<unit>секунд[уы]?|минут[уы]?|час(?:а|ов)?))(?= |$)"
+)
+
+
+def parse_duration(text):
+    """A local interval followed optionally by the reminder body, never a command."""
+    text = " ".join(text.split())
+    remaining = text.lower().replace("ё", "е")
+    total = 0
+    previous = 86400
+    for _ in range(3):
+        piece = remaining.removeprefix("и ") if total else remaining
+        m = DURATION.match(piece)
+        if not m:
+            break
+        if m["fixed"]:
+            duration = PERIODS[m["fixed"]]
+            scale = 3600 if duration >= 900 else (60 if duration >= 60 else 1)
+        else:
+            scale = {"с": 1, "м": 60, "ч": 3600}[m["unit"][0]]
+            try:
+                n = int(m["n"]) if m["n"].isdigit() else number(m["n"])
+            except ValueError:
+                if total:
+                    break
+                raise ValueError("Назовите длительность, например пять минут.")
+            duration = n * scale
+        if scale >= previous or not duration:
+            raise ValueError("Уточните интервал, например час и пять минут.")
+        total += duration
+        remaining = piece[m.end() :].lstrip()
+        previous = scale
+    if not 1 <= total <= 31536000:
+        raise ValueError("Интервал от секунды до года.")
+    return total, text[len(text) - len(remaining) :]
+
+
 def parse_clock(text):
     text = " ".join(text.lower().replace("ё", "е").split())
     when = re.search(r" (утра|дня|вечера|ночи)$", text)

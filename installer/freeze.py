@@ -12,6 +12,7 @@ args = [
     "main.py",
     "--name=AKI",
     "--windowed",
+    "--manifest=installer/AKI.manifest",
     "--onedir",
     "--noconfirm",
     "--noupx",

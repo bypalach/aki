@@ -38,3 +38,12 @@ def test_sleep(engine):
     assert not engine.run("время")
     assert engine.run("Аки, проснись")
     assert ":" in engine.run("время")
+
+
+def test_sleep_stops_sequence(engine):
+    calls = []
+    engine.register(
+        "app", "открой блокнот", lambda _: calls.append(True), "Открой блокнот"
+    )
+    assert engine.run("Усни и открой блокнот") == "Спящий режим."
+    assert engine.sleeping and not calls

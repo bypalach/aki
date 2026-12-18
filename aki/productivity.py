@@ -2,9 +2,10 @@
 
 import ast, operator, random, time, math, re
 from datetime import datetime
-from .planning import next_time, split_clock
+from .planning import next_time, split_clock, parse_duration
 from .basic import number, choices, NUM
 from .hardware import MODES
+from .russian import noun
 
 OPS = {
     ast.Add: operator.add,
@@ -114,11 +115,29 @@ def install(e):
         return "Напомню " + datetime.fromtimestamp(due).strftime("%d.%m %H:%M:%S") + "."
 
     def timer(m):
-        n = int(m[1]) if m[1].isdigit() else number(m[1])
-        scale = {"с": 1, "м": 60, "ч": 3600}[m[2][0]]
-        if n < 1 or n * scale > 31536000:
-            raise ValueError("Интервал от секунды до года.")
-        return alarm(time.time() + n * scale, m[3] or "Таймер завершён.")
+        duration, subject = parse_duration(m[1])
+        return alarm(time.time() + duration, subject or "Таймер завершён.")
+
+    def timer_info(m):
+        timers = [r for r in db.rows("alarm") if r[1] == "Таймер завершён."]
+        if not timers:
+            return "Активных таймеров нет."
+        if m[0].startswith("отмени"):
+            db.remove("alarm", timers[0][0])
+            return "Последний таймер отменён."
+        left = max(0, math.ceil(min(r[2] for r in timers) - time.time()))
+        h, rest = divmod(left, 3600)
+        minutes, seconds = divmod(rest, 60)
+        parts = [
+            f"{n} {noun(n, forms)}"
+            for n, forms in (
+                (h, ("час", "часа", "часов")),
+                (minutes, ("минута", "минуты", "минут")),
+                (seconds, ("секунда", "секунды", "секунд")),
+            )
+            if n
+        ]
+        return "До ближайшего таймера " + (" ".join(parts) or "0 секунд") + "."
 
     def clock(m):
         return alarm(next_time(m[1], m[2]), "Будильник")
@@ -166,9 +185,23 @@ def install(e):
     )
     r(
         "timer",
-        r"(?:(?:поставь|запусти|установи) )?(?:таймер(?: на)?|напомни через) (\d{1,7}|[а-я]+(?: [а-я]+)??) (секунд[уы]?|минут[уы]?|час(?:а|ов)?)(?: (.+))?",
+        r"(?:(?:поставь|запусти|установи) )?(?:таймер(?: на)?|напомни(?: мне)? через) (.+)",
         timer,
         "Напомни через 10 минут сделать перерыв",
+    )
+    r(
+        "timer_status",
+        r"сколько (?:времени )?осталось (?:на таймере|до таймера)|покажи таймер",
+        timer_info,
+        "Сколько осталось на таймере?",
+        remote=False,
+    )
+    r(
+        "cancel_timer",
+        r"отмени (?:последний )?таймер",
+        timer_info,
+        "Отмени последний таймер",
+        2,
     )
     r(
         "alarm",

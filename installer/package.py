@@ -22,12 +22,13 @@ SOURCE = (
     "installer/*.ps1",
     "installer/*.iss",
     "installer/aki.ico",
+    "installer/AKI.manifest",
     "licenses/*",
 )
 
 
 def documents():
-    return (*DOCS, "docs/*.md", "docs/*.png", "examples/*.json")
+    return (*DOCS, "docs/*.md", "docs/*.png", "docs/*.pdf", "examples/*.json")
 
 
 def items(root, patterns):

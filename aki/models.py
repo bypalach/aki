@@ -1,7 +1,7 @@
 """Pinned model catalog and resumable, atomic installation."""
 
 from dataclasses import dataclass
-import hashlib, shutil, tempfile, zipfile, threading, time
+import hashlib, os, shutil, tempfile, zipfile, threading, time
 from .asr_manifest import FILES
 from pathlib import Path
 import requests
@@ -42,7 +42,7 @@ CAT = {
         40107184,
         "896ab96347d5bd781ab97959d4fd6885620e5aab52405d3445626eb7c1414b00",
         "https://models.silero.ai/models/tts/ru/v4_ru.pt",
-        "CC BY-NC 4.0",
+        "CC BY-NC-SA 4.0",
     ),
 }
 CAT["Qwen3 1.7B"] = Model(
@@ -75,6 +75,46 @@ CAT["Проектор VL"] = Model(
     "2ddb555391bae966e412deab9e07b58afa18bcc06930ba0f1c78a3695ab9e506",
     "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF/resolve/508edd0afaa66bb9e9f40587acc2184f02daf1f6/mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf",
 )
+
+
+def local_directory(folder):
+    """Allow a private folder on a local drive, never redirected network storage."""
+    path = Path(folder)
+    if not path.is_absolute() or str(path).startswith(("//", chr(92) * 2)):
+        raise ValueError("Выберите локальную папку.")
+    if os.name == "nt":
+        import ctypes
+
+        if ctypes.windll.kernel32.GetDriveTypeW(path.anchor) not in (2, 3, 6):
+            raise ValueError("Для моделей выберите доступный локальный диск.")
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("Выберите папку напрямую, без ссылок.")
+    return path
+
+
+def model_root(db):
+    selected = db.get("model_directory", "")
+    if selected:
+        try:
+            folder = local_directory(selected)
+            if folder.name == "AKI-models" and folder.is_dir():
+                return folder
+        except (OSError, ValueError, RuntimeError):
+            pass
+        db.add("event", "Папка моделей недоступна. Использована стандартная.")
+    return db.root / "models"
+
+
+def prepare_folder(selected):
+    path = local_directory(selected)
+    if not path.is_dir():
+        raise ValueError("Папка не найдена.")
+    if path.name != "AKI-models":
+        path = local_directory(path / "AKI-models")
+    path.mkdir(exist_ok=True)
+    with tempfile.TemporaryFile(dir=path):
+        pass
+    return path
 
 
 def digest(p):
@@ -120,6 +160,10 @@ def valid(root, key, *, full=False):
 
 def download(url, path, size, sha, progress=lambda *_: None):
     partial = path.with_suffix(path.suffix + ".part")
+    if partial.is_symlink() or (
+        partial.exists() and (not partial.is_file() or partial.stat().st_nlink != 1)
+    ):
+        raise ValueError("Не удалось проверить временный файл загрузки.")
     offset = partial.stat().st_size if partial.exists() else 0
     if offset > size:
         partial.unlink()

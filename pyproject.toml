@@ -13,7 +13,7 @@ dependencies = [
   "pywin32>=308; sys_platform=='win32'", "pycaw==20260927; sys_platform=='win32'",
   "screen-brightness-control>=0.24; sys_platform=='win32'", "Send2Trash>=1.8,<3",
   "Pillow>=11", "fastapi>=0.115,<1", "uvicorn>=0.34,<1","qrcode>=8,<9",
-  "openrgb-python==0.3.8","tzdata","cryptography>=44","defusedxml>=0.7"
+  "openrgb-python==0.3.8","tzdata","cryptography>=44","defusedxml>=0.7","pypdf==7.4.1"
 ]
 [project.optional-dependencies]
 test = ["pytest>=8,<10","pytest-qt>=4.4"]

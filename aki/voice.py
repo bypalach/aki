@@ -1,8 +1,8 @@
 """Offline audio processing. No audio files are created during recognition."""
 
-import json, threading, time, re, wave
+import hashlib, json, os, threading, time, re, wave
 import numpy as np
-from .models import CAT, digest, valid
+from .models import CAT, model_root, valid
 from .russian import spoken
 
 
@@ -52,6 +52,37 @@ def vad(root):
     return so.VoiceActivityDetector(c, buffer_size_in_seconds=25)
 
 
+def vosk_path(directory):
+    """Use UTF-8 in the packaged process and a verified 8.3 alias for legacy runtimes."""
+    text = str(directory)
+    if os.name != "nt" or text.isascii():
+        return text
+
+    import ctypes
+    import win32api
+
+    if ctypes.windll.kernel32.GetACP() == 65001:
+        return text
+    # Vosk encodes the path as UTF-8 even when the DLL uses the active ANSI code
+    # page. Never let it choose a different directory via a lossy conversion.
+    try:
+        alias = win32api.GetShortPathName(text)
+        if alias.isascii() and directory.samefile(alias):
+            return alias
+    except (OSError, win32api.error):
+        pass
+    try:
+        relative = os.path.relpath(directory)
+        if relative.isascii() and directory.samefile(relative):
+            return relative
+    except (OSError, ValueError):
+        pass
+    raise ValueError(
+        "Vosk не может открыть путь с кириллицей в этом окружении. "
+        "Используйте AKI.exe или выберите папку моделей с латинскими буквами."
+    )
+
+
 class Recognizer:
     def __init__(self, root):
         self.root = root
@@ -67,45 +98,69 @@ class Recognizer:
                 if not valid(self.root, "Речь RU", full=True):
                     raise ValueError("Проверьте «Речь RU» в разделе моделей.")
                 vosk.SetLogLevel(-1)
-                self.model = vosk.Model(str(self.root / CAT["Речь RU"].file))
+                self.model = vosk.Model(vosk_path(self.root / CAT["Речь RU"].file))
             if not with_speaker:
                 return vosk.KaldiRecognizer(self.model, 16000)
             if self.spk is None:
                 if not valid(self.root, "Диктор", full=True):
                     raise ValueError("Проверьте «Диктор» в разделе моделей.")
-                self.spk = vosk.SpkModel(str(self.root / CAT["Диктор"].file))
+                self.spk = vosk.SpkModel(vosk_path(self.root / CAT["Диктор"].file))
             return vosk.KaldiRecognizer(self.model, 16000, self.spk)
 
     def decode(self, x, *, check_name=True):
-        import vosk
-
         r = self.decoder(True)
         with self.guard:
             r.SetWords(True)
             pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
             r.AcceptWaveform(pcm)
             result = json.loads(r.FinalResult())
-            words = result.get("result", [])
-            if check_name and words and words[0]["word"] in ("окей", "оки", "аки"):
-                # Compete with "окей" and unknown speech; never force a name-only grammar.
-                offset = max(0, round((words[0]["start"] - 0.09) * 16000))
-                grammar = json.dumps(
-                    ["аки", "эй аки", "слушай аки", "окей", "[unk]"], ensure_ascii=False
-                )
-                wake = vosk.KaldiRecognizer(self.model, 16000, grammar)
-                wake.SetWords(True)
-                wake.AcceptWaveform(pcm[2 * offset : 2 * (offset + 14000)])
-                candidates = json.loads(wake.FinalResult()).get("result", [])
-                for word in candidates:
-                    if word["start"] > 0.22:
-                        break
-                    if word["word"] == "[unk]":
-                        continue
-                    if word["word"] == "аки" and word["conf"] >= 0.75:
-                        words[0].update(word="аки", conf=word["conf"])
-                        result["text"] = " ".join(z["word"] for z in words)
-                    break
+            if check_name:
+                self.resolve_name(result, pcm)
             return result
+
+    def resolve_name(self, result, pcm):
+        """Recheck only an ambiguous leading name, never arbitrary words in a reply."""
+        words = result.get("result", [])
+        if not words:
+            return
+        index = 1 if words[0]["word"] in ("слушай", "эй") else 0
+        if len(words) <= index + 1:
+            return
+        target = words[index]
+        if target["word"] == "аки" and target["conf"] >= 0.77:
+            return
+        if target["word"] not in ("оки", "окей", "аки") and not (
+            index and target["word"] == "маки"
+        ):
+            return
+        import vosk
+
+        # "Окей" and [unk] must compete with the wake word in both windows.
+        grammar = json.dumps(
+            ["аки", "эй аки", "слушай аки", "окей", "[unk]"], ensure_ascii=False
+        )
+        onset = max(0, round((target["start"] - 0.09) * 16000))
+        short_end = round((target["end"] + 0.05) * 16000)
+        for end, threshold in (
+            (onset + 14000, 0.85 if index else 0.75),
+            (short_end, 0.90),
+        ):
+            wake = vosk.KaldiRecognizer(self.model, 16000, grammar)
+            wake.SetWords(True)
+            wake.AcceptWaveform(pcm[2 * onset : 2 * end])
+            candidates = json.loads(wake.FinalResult()).get("result", [])
+            word = next(
+                (w for w in candidates if w["word"] != "[unk]" and w["start"] <= 0.22),
+                None,
+            )
+            if word and word["word"] == "аки" and word["conf"] >= threshold:
+                target.update(word="аки", conf=word["conf"])
+                result["text"] = " ".join(z["word"] for z in words)
+                return
+            if word and word["word"] == "окей" and word["conf"] >= 0.95:
+                return
+            if short_end >= onset + 14000:
+                return
 
     def transcribe(self, path):
         with wave.open(str(path), "rb") as f:
@@ -137,7 +192,7 @@ class Recognizer:
 class Voice:
     def __init__(self, db, notify, meter, heard):
         self.db, self.notify, self.meter, self.heard = db, notify, meter, heard
-        self.root = db.root / "models"
+        self.root = model_root(db)
         self.rec = Recognizer(self.root)
         self.cancel = threading.Event()
         self.capture = None
@@ -238,12 +293,19 @@ class Voice:
 
         p = self.root / "v4_ru.pt"
         if self.synth is None:
-            if digest(p) != CAT["Silero TTS"].sha:
-                raise ValueError("Проверка Silero TTS не пройдена.")
-            torch.set_num_threads(2)
-            self.synth = torch.package.PackageImporter(str(p)).load_pickle(
-                "tts_models", "model"
-            )
+            # Avoid the narrow fopen path on Windows. Verify and deserialize the
+            # same open file, including when the profile contains Cyrillic.
+            with p.open("rb") as source:
+                if (
+                    hashlib.file_digest(source, "sha256").hexdigest()
+                    != CAT["Silero TTS"].sha
+                ):
+                    raise ValueError("Проверка Silero TTS не пройдена.")
+                source.seek(0)
+                torch.set_num_threads(2)
+                self.synth = torch.package.PackageImporter(source).load_pickle(
+                    "tts_models", "model"
+                )
         return self.synth.apply_tts(
             text=spoken(text), speaker=self.db.get("speaker", "baya"), sample_rate=24000
         ).numpy()

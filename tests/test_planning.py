@@ -73,3 +73,43 @@ def test_appointments(tmp_path):
         assert datetime.fromtimestamp(rows[0][2]).hour == 10
         assert e.ai.model is None
         assert "Недоступно" in e.run("напомни завтра в 10:00 что-нибудь", "phone")
+
+
+@pytest.mark.parametrize(
+    "text,seconds,body",
+    [
+        ("пять минут", 300, ""),
+        ("час", 3600, ""),
+        ("четверть часа", 900, ""),
+        ("полтора часа", 5400, ""),
+        ("полчаса", 1800, ""),
+        ("полторы минуты", 90, ""),
+        ("час и пять минут", 3900, ""),
+        ("минуту Пора отдохнуть", 60, "Пора отдохнуть"),
+        ("одну минуту и 15 секунд", 75, ""),
+        ("два часа двадцать три минуты и семь секунд", 8587, ""),
+        ("1 час 40 минут Собрать рюкзак", 6000, "Собрать рюкзак"),
+    ],
+)
+def test_duration(text, seconds, body):
+    from aki.planning import parse_duration
+
+    assert parse_duration(text) == (seconds, body)
+
+
+def test_timer_status_and_cancel(tmp_path):
+    from aki.storage import Store
+    from aki.assistant import create
+
+    db = Store(tmp_path)
+    e = create(db)
+    assert e.run("Таймер на полчаса").startswith("Напомню")
+    assert e.run("Напомни мне через час и пять минут Позвони Ире").startswith("Напомню")
+    assert "30 минут" in e.run("Сколько осталось на таймере?")
+    assert e.run("Отмени последний таймер") == "Отменено."
+    assert e.run("Отмени таймер", "phone") == "Недоступно из этого источника."
+    e.confirm = lambda *_: True
+    assert "отменён" in e.run("Отмени таймер")
+    assert "нет" in e.run("покажи таймер")
+    assert [r[1] for r in db.rows("alarm")] == ["Позвони Ире"]
+    db.close()

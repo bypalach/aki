@@ -1,9 +1,9 @@
 """File skills only operate on simple names within the AKI documents directory."""
 
 import re, shutil, os, zipfile, time
-from .storage import SECRET
+from .documents import read_document
 
-ALLOWED = {".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".pdf", ".wav"}
+ALLOWED = {".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".pdf", ".wav", ".docx"}
 
 
 def target(root, name):
@@ -56,6 +56,9 @@ def spoken_name(name):
         ("txt", "текст"),
         ("md", "эм дэ"),
         ("pdf", "пэ дэ эф"),
+        ("pdf", "пдф"),
+        ("docx", "докс"),
+        ("docx", "ворд"),
         ("jpg", "джипег"),
         ("png", "пэ эн гэ"),
         ("wav", "вав"),
@@ -114,11 +117,7 @@ def install(e):
             ) as z:
                 z.write(p, p.name)
             return "Архив создан."
-        if p.suffix not in (".txt", ".md", ".csv") or p.stat().st_size > 128000:
-            raise ValueError("Нужен текст UTF-8 до 128 КБ.")
-        text = p.read_text(encoding="utf-8-sig")
-        if SECRET.search(text):
-            raise ValueError("В документе возможны секреты.")
+        text = read_document(p, e.cancel)
         return text[:2000] if op == "прочитай" else e.ai.summarize(text)
 
     def trash(m):

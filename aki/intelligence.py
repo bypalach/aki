@@ -1,7 +1,7 @@
 """Lazy CPU inference, bounded context, no executable model output."""
 
-import json, os, re, threading
-from .models import CAT, digest
+import json, os, re, threading, time
+from .models import CAT, digest, model_root
 from .storage import SECRET
 from .hardware import MODES
 
@@ -70,11 +70,26 @@ def proposal(raw):
     return None
 
 
+def visible_answer(raw, *, partial=False):
+    """Never display a reasoning prefix, including when a tag is split across tokens."""
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S)
+    if "<think>" in raw:
+        if not partial:
+            raise ValueError("Ответ не поместился. Сократите запрос.")
+        raw = raw.split("<think>", 1)[0]
+    if partial:
+        for n in range(1, len("<think>")):
+            if raw.endswith("<think>"[:n]):
+                raw = raw[:-n]
+                break
+    return raw.strip()
+
+
 class Brain:
     def __init__(self, e):
         self.e = e
         self.db = e.db
-        self.models_root = self.db.root / "models"
+        self.models_root = model_root(self.db)
         self.model = None
         self.key = None
         self.lock = threading.RLock()
@@ -140,6 +155,9 @@ class Brain:
                 answer = result["choices"][0]["message"]["content"] or ""
             else:
                 pieces = []
+                report = self.e.partial
+                next_update = 0
+                last = ""
                 try:
                     for chunk in result:
                         if self.e.cancel.is_set():
@@ -148,16 +166,19 @@ class Brain:
                             pieces.append(
                                 chunk["choices"][0]["delta"].get("content") or ""
                             )
+                            if report and time.monotonic() >= next_update:
+                                text = visible_answer("".join(pieces), partial=True)
+                                if text and text != last:
+                                    report(text)
+                                    last = text
+                                    next_update = time.monotonic() + 0.1
                 finally:
                     if hasattr(result, "close"):
                         result.close()
                 answer = "".join(pieces)
             if self.e.cancel.is_set():
                 raise InterruptedError()
-            answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
-            if "<think>" in answer:
-                raise ValueError("Ответ не поместился. Сократите запрос.")
-            return answer
+            return visible_answer(answer)
 
     def __call__(self, s):
         if SECRET.search(s):

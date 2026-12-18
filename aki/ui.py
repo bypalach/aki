@@ -3,7 +3,7 @@
 import os, threading, time
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, Signal, Slot, QObject, QSize, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,7 +36,8 @@ from .basic import safe_url, number
 from .voice import Voice
 from .profile import Profile
 from .hardware import discover, MODES, detailed
-from .models import CAT, SPEECH_PACK, valid, install as download_model
+from .models import CAT, SPEECH_PACK, valid, prepare_folder, install as download_model
+from .speech_pack import install_pack
 from .windows import scan
 
 PAGES = [
@@ -106,6 +107,8 @@ class Bridge(QObject):
     post = Signal(object)
     event = Signal(str, object)
     levels = Signal(list)
+    prepare_capture = Signal(object)
+    restore_capture = Signal()
 
 
 class Window(QMainWindow):
@@ -121,7 +124,14 @@ class Window(QMainWindow):
         )
         self.setWindowIcon(icon(13, "#ff304f", 48))
         self.bus = Bridge(self)
-        self.bus.post.connect(self.dispatch)
+        self.bus.post.connect(self.dispatch, Qt.QueuedConnection)
+        self.bus.prepare_capture.connect(self.prepare_capture, Qt.QueuedConnection)
+        self.bus.restore_capture.connect(self.restore_capture, Qt.QueuedConnection)
+        self.capture_timer = QTimer(self)
+        self.capture_timer.setSingleShot(True)
+        self.capture_timer.timeout.connect(self.allow_capture)
+        self.capture_gate = None
+        self.hidden_for_capture = []
         self.bus.event.connect(self.event_received)
         self.bus.levels.connect(self.levels)
         from .assistant import create
@@ -152,6 +162,7 @@ class Window(QMainWindow):
         self.audio = []
         self.hardware = {}
         self.floating = Floating(self.restore)
+        self.destroyed.connect(self.floating.deleteLater)
         from PySide6.QtCore import QByteArray
 
         for win, key in ((self, "window_geometry"), (self.floating, "widget_geometry")):
@@ -160,6 +171,8 @@ class Window(QMainWindow):
                 win.restoreGeometry(QByteArray.fromBase64(saved.encode()))
         self.recent_voice = ("", 0)
         self.busy = False
+        self.turn = 0
+        self.live_span = None
         self.quitting = False
         self.tray = None
         self.nav = []
@@ -182,13 +195,19 @@ class Window(QMainWindow):
             self.setup_tray()
             if self.db.get("check_start", False) and self.db.get("repo"):
                 self.check_updates()
-            self.job(lambda: discover(self.db.root), self.detected)
+            self.job(
+                lambda: discover(
+                    self.voice.root if self.voice.root.is_dir() else self.db.root
+                ),
+                self.detected,
+            )
             self.job(scan, self.found)
             self.setup_hotkeys()
             from .onboarding import startup
 
             QTimer.singleShot(0, self, lambda: startup(self))
 
+    @Slot(object)
     def dispatch(self, fn):
         if not self.quitting:
             fn()
@@ -242,31 +261,45 @@ class Window(QMainWindow):
         self.bus.post.emit(ask)
         return done.wait(35) and bool(result and result[0])
 
+    @Slot(object)
+    def prepare_capture(self, ready):
+        if self.quitting or self.engine.cancel.is_set():
+            ready.set()
+            return
+        self.capture_gate = ready
+        self.hidden_for_capture = [w for w in (self, self.floating) if w.isVisible()]
+        for window in self.hidden_for_capture:
+            window.hide()
+        self.capture_timer.start(250)
+
+    @Slot()
+    def allow_capture(self):
+        if self.capture_gate is not None:
+            self.capture_gate.set()
+
+    @Slot()
+    def restore_capture(self):
+        self.capture_timer.stop()
+        self.capture_gate = None
+        if not self.quitting:
+            for window in self.hidden_for_capture:
+                window.show()
+        self.hidden_for_capture.clear()
+
     def capture_screen(self):
-        """Hide our windows after consent, then grab the desktop in the worker."""
+        """Keep the timer and all window references on the Qt thread."""
         from PIL import ImageGrab
 
         ready = threading.Event()
-        original = []
-
-        def hide():
-            for window in (self, self.floating):
-                if window.isVisible():
-                    original.append(window)
-                    window.hide()
-            QTimer.singleShot(250, self, ready.set)
-
-        def restore():
-            for window in original:
-                window.show()
-
-        self.bus.post.emit(hide)
+        self.bus.prepare_capture.emit(ready)
         try:
-            if not ready.wait(4) or self.quitting:
+            if not ready.wait(4):
                 raise ValueError("Не удалось подготовить снимок.")
+            if self.quitting or self.engine.cancel.is_set():
+                raise InterruptedError
             return ImageGrab.grab()
         finally:
-            self.bus.post.emit(restore)
+            self.bus.restore_capture.emit()
 
     def build(self):
         base = QWidget()
@@ -466,6 +499,28 @@ class Window(QMainWindow):
         if self.microphone == "record":
             self.hard_mute()
 
+    def write_answer(self, answer, final):
+        """Replace only this turn's live text. Qt positions count UTF-16 units."""
+        cursor = self.dialog.textCursor()
+        if self.live_span:
+            start, end = self.live_span
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.KeepAnchor)
+        else:
+            cursor.movePosition(QTextCursor.End)
+            start = cursor.position()
+        cursor.insertText("AKI   •   " + answer + ("\n\n" if final else ""))
+        self.live_span = None if final else (start, cursor.position())
+        self.dialog.setTextCursor(cursor)
+        self.dialog.ensureCursorVisible()
+        self.reply.setText(answer[:165] + ("…" if len(answer) > 165 else ""))
+        if len(answer) > 165 and self.stack.currentIndex() == 0:
+            self.navigate(1)
+
+    def stream_answer(self, turn, answer):
+        if self.busy and turn == self.turn and not self.engine.cancel.is_set():
+            self.write_answer(answer, False)
+
     def submit(self, text, source="local"):
         if not text.strip():
             return
@@ -486,18 +541,22 @@ class Window(QMainWindow):
             return self.error("Не передавайте секреты помощнику.")
         self.voice.stop()
         self.busy = True
+        self.turn += 1
+        turn = self.turn
+        self.engine.partial = lambda value: self.bus.post.emit(
+            lambda: self.stream_answer(turn, value)
+        )
         self.set_state("Обработка")
         self.dialog.moveCursor(QTextCursor.End)
         self.dialog.insertPlainText("Вы   •   " + text + "\n")
 
         def finished(answer):
             self.busy = False
-            self.dialog.moveCursor(QTextCursor.End)
-            self.dialog.insertPlainText("AKI   •   " + answer + "\n\n")
-            self.dialog.ensureCursorVisible()
-            self.reply.setText(answer[:165] + ("…" if len(answer) > 165 else ""))
-            if len(answer) > 165:
-                self.navigate(1)
+            self.engine.partial = None
+            if turn != self.turn:
+                self.set_state("Ожидание")
+                return
+            self.write_answer(answer, True)
             self.set_state("Ожидание")
             if (
                 (
@@ -511,8 +570,14 @@ class Window(QMainWindow):
                 self.voice.speak(answer)
             self.refresh()
 
+        def perform():
+            with self.engine.lock:
+                if turn != self.turn:
+                    return ""
+                return self.engine.run(text, source)
+
         self.job(
-            lambda: self.engine.run(text, source),
+            perform,
             finished,
             lambda msg: finished("Ошибка • " + msg),
         )
@@ -527,6 +592,10 @@ class Window(QMainWindow):
             )
 
     def clear_chat(self):
+        self.turn += 1
+        self.live_span = None
+        self.engine.cancel.set()
+        self.voice.stop()
         self.dialog.clear()
         self.clear_context()
         self.reply.setText(self.greeting())
@@ -542,9 +611,11 @@ class Window(QMainWindow):
         self.core.update()
         self.frame_rate()
 
+    @Slot(list)
     def levels(self, v):
         self.core.values = self.floating.values = v
 
+    @Slot(str, object)
     def event_received(self, key, value):
         if key == "error":
             self.error(value)
@@ -680,7 +751,11 @@ class Window(QMainWindow):
         self.tray.show()
 
     def quit(self):
+        if self.quitting:
+            return
         self.quitting = True
+        self.capture_timer.stop()
+        self.allow_capture()
         self.engine.cancel.set()
         for timer in (self.timer, self.notice_timer, self.error_timer):
             timer.stop()
@@ -776,7 +851,15 @@ class Window(QMainWindow):
         )
         self.links = QListWidget()
         l.addWidget(self.links)
-        l.addWidget(button("Убрать разрешение", self.unlink))
+        from .mail import configure
+
+        l.addWidget(
+            row(
+                button("Убрать разрешение", self.unlink),
+                None,
+                button("Настроить почту", lambda: configure(self)),
+            )
+        )
 
     def found(self, data):
         self.installed.clear()
@@ -998,7 +1081,14 @@ class Window(QMainWindow):
             row(
                 button(
                     "Обновить устройства",
-                    lambda: self.job(lambda: discover(self.db.root), self.detected),
+                    lambda: self.job(
+                        lambda: discover(
+                            self.voice.root
+                            if self.voice.root.is_dir()
+                            else self.db.root
+                        ),
+                        self.detected,
+                    ),
                 ),
                 button(
                     "Слушать по имени / стоп", lambda: self.toggle_mic("continuous")
@@ -1222,11 +1312,20 @@ class Window(QMainWindow):
         self.pack_button = button(
             "Скачать голосовой набор", lambda: self.download(SPEECH_PACK), "action"
         )
+        self.local_pack_button = button("Из ZIP", self.select_speech_pack)
+        self.local_pack_button.setToolTip(
+            "Установить голосовой набор из AKI-voice-ru.zip без сети"
+        )
         self.cancel_download = threading.Event()
         self.pause_button = button("Приостановить", self.cancel_download.set)
         self.pause_button.setEnabled(False)
-        l.addWidget(row(self.pack_button, self.pause_button, None))
+        l.addWidget(
+            row(self.pack_button, self.local_pack_button, self.pause_button, None)
+        )
         l.addWidget(self.model_status)
+        self.progress = QProgressBar()
+        self.progress.setValue(0)
+        l.addWidget(self.progress)
         for key, m in CAT.items():
             b = button("Скачать", lambda k=key: self.download(k))
             self.model_buttons[key] = b
@@ -1238,9 +1337,10 @@ class Window(QMainWindow):
                     b,
                 )
             )
-        self.progress = QProgressBar()
-        self.progress.setValue(0)
-        l.addWidget(self.progress)
+        self.choose_models_button = button("Другая папка", self.choose_models)
+        self.default_models_button = button(
+            "По умолчанию", lambda: self.choose_models(True)
+        )
         self.models_ready()
         self.suggestion = label("", "muted", True)
         l.addWidget(self.suggestion)
@@ -1256,10 +1356,53 @@ class Window(QMainWindow):
             button("Выгрузить из памяти", lambda: self.job(self.engine.ai.unload))
         )
 
+        self.folder_info = label("", "muted", True)
+        self.show_model_folder()
+        l.addWidget(self.folder_info)
+        l.addWidget(row(self.choose_models_button, self.default_models_button, None))
+
+    def show_model_folder(self):
+        current = self.voice.root
+        pending = Path(self.db.get("model_directory") or self.db.root / "models")
+        text = f"Папка моделей   •   {current}"
+        if pending != current:
+            text += f"\nПри следующем запуске   •   {pending}"
+        self.folder_info.setText(text)
+
+    def choose_models(self, reset=False):
+        target = ""
+        if not reset:
+            selected = QFileDialog.getExistingDirectory(
+                self, "Выберите диск или папку для каталога AKI-models"
+            )
+            if not selected:
+                return
+            try:
+                target = str(prepare_folder(selected))
+            except (ValueError, OSError, RuntimeError) as e:
+                self.error(str(e))
+                return
+        self.db.set("model_directory", target)
+        self.show_model_folder()
+        self.model_status.setText(
+            "Папка изменится после выхода из AKI и повторного запуска. Файлы остаются на месте."
+        )
+
+    def select_speech_pack(self):
+        path = QFileDialog.getOpenFileName(
+            self, "Установить голосовой набор без сети", "", "AKI-voice-ru (*.zip)"
+        )[0]
+        if path:
+            self.download(SPEECH_PACK, archive=Path(path))
+
     def models_ready(self):
         self.downloading = False
         self.pause_button.setEnabled(False)
         self.pack_button.setEnabled(True)
+        self.local_pack_button.setEnabled(True)
+        self.choose_models_button.setEnabled(True)
+        self.default_models_button.setEnabled(True)
+        self.pause_button.setText("Приостановить")
         for k, b in self.model_buttons.items():
             exists = valid(self.voice.root, k)
             b.setText(
@@ -1275,7 +1418,7 @@ class Window(QMainWindow):
                 "Речь RU, Диктор, VAD и TTS   •   102,4 МБ   •   для личного использования"
             )
 
-    def download(self, selection):
+    def download(self, selection, archive=None):
         if self.downloading:
             return
         keys = (selection,) if isinstance(selection, str) else tuple(selection)
@@ -1286,6 +1429,10 @@ class Window(QMainWindow):
         )
         self.downloading = True
         self.pack_button.setEnabled(False)
+        self.local_pack_button.setEnabled(False)
+        self.choose_models_button.setEnabled(False)
+        self.default_models_button.setEnabled(False)
+        self.pause_button.setText("Отменить" if archive else "Приостановить")
         for b in self.model_buttons.values():
             b.setEnabled(False)
         self.pause_button.setEnabled(not verify_only)
@@ -1304,13 +1451,17 @@ class Window(QMainWindow):
                 nonlocal last
                 if self.cancel_download.is_set() or self.quitting:
                     raise InterruptedError(
-                        "Загрузка приостановлена. Продолжите кнопкой скачивания."
+                        "Импорт отменён."
+                        if archive
+                        else "Загрузка приостановлена. Продолжите кнопкой скачивания."
                     )
-                pct = (done + n) * 100 // total
+                pct = n * 100 // size if archive else (done + n) * 100 // total
                 if pct != last:
                     last = pct
                     self.bus.post.emit(lambda: self.progress.setValue(pct))
 
+            if archive:
+                return install_pack(self.voice.root, archive, progress)
             for key in keys:
                 progress(0, CAT[key].size)
                 self.bus.post.emit(
@@ -1461,7 +1612,7 @@ class Window(QMainWindow):
             self,
             "Скопировать в документы AKI",
             "",
-            "Документы (*.txt *.md *.csv *.pdf *.wav *.png *.jpg *.jpeg)",
+            "Документы (*.txt *.md *.csv *.pdf *.docx *.wav *.png *.jpg *.jpeg)",
         )[0]
         if path:
 
