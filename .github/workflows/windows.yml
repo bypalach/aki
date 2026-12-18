@@ -1,6 +1,11 @@
 name: AKI Windows x64
 on:
   workflow_dispatch:
+    inputs:
+      acceptance:
+        description: Also build 0.1.3, test upgrade and rollback and download public speech models
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -31,6 +36,35 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This check needs a disposable GitHub-hosted Windows runner.' }
           .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account
+      - name: Check out the 0.1.3 baseline
+        if: inputs.acceptance
+        uses: actions/checkout@v4
+        with:
+          ref: 1d81f7197ee0f4dccdc50b58f4caf4d6923462fe
+          path: baseline
+          persist-credentials: false
+      - name: Build the baseline and test upgrade and rollback
+        if: inputs.acceptance
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
+          $Py = (Resolve-Path .\.venv-build\Scripts\python.exe).Path
+          $Compiler = (Resolve-Path .\build\Inno\ISCC.exe).Path
+          if ((Get-FileHash .\requirements-win311.txt).Hash -ne (Get-FileHash .\baseline\requirements-win311.txt).Hash) { throw 'Baseline dependencies differ' }
+          Push-Location baseline
+          try {
+              & $Py installer/icon.py
+              if ($LASTEXITCODE) { throw 'Baseline icon failed' }
+              & $Py installer/freeze.py
+              if ($LASTEXITCODE) { throw 'Baseline freeze failed' }
+              & $Compiler installer/installer.iss
+              if ($LASTEXITCODE) { throw 'Baseline setup failed' }
+          } finally { Pop-Location }
+          & $Py -m checks.windows_installer --disposable-account --previous baseline
+      - name: Verify frozen offline speech and long WAV
+        if: inputs.acceptance
+        shell: pwsh
+        run: .\.venv-build\Scripts\python.exe -m checks.windows_speech
       - name: Save local build outputs
         uses: actions/upload-artifact@v4
         with:
