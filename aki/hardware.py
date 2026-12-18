@@ -1,6 +1,7 @@
 """Best-effort hardware discovery, safe on CPU-only hosts."""
 
-import json, os, platform, shutil, subprocess
+import os, platform, shutil, subprocess, time, re
+from .windows_info import query
 from pathlib import Path
 import psutil
 from .voice import devices
@@ -13,6 +14,17 @@ def recommend(ram, free):
     return MODES[2 if ram >= 23 and free > 8 else 1 if ram >= 11 and free > 5 else 0]
 
 
+def suggest_model(ram, free):
+    for n, minimum, space in (
+        ("Qwen3 8B", 16, 6),
+        ("Qwen3 4B", 11, 4),
+        ("Qwen3 1.7B", 7, 3),
+    ):
+        if ram >= minimum and free >= space:
+            return n
+    return "Пока использовать быстрые команды без модели"
+
+
 def discover(root):
     ram = psutil.virtual_memory().total / GB
     free = shutil.disk_usage(root).free / GB
@@ -22,34 +34,18 @@ def discover(root):
         "ОЗУ": f"{ram:.1f} ГБ",
         "Свободно": f"{free:.1f} ГБ",
         "Рекомендация": recommend(ram, free),
+        "Для диалога": suggest_model(ram, free),
         "Вычисления": "CPU",
         "Видео": "Нет данных",
     }
-    if os.name == "nt":
-        try:
-            cmd = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
-            data = json.loads(
-                subprocess.check_output(
-                    [
-                        str(
-                            Path(os.environ["SystemRoot"])
-                            / "System32/WindowsPowerShell/v1.0/powershell.exe"
-                        ),
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        cmd,
-                    ],
-                    timeout=10,
-                    creationflags=0x08000000,
-                ).decode("utf-8-sig")
-            )
+    inventory = query("hardware")
+    if isinstance(inventory, dict):
+        summary["Процессор"] = inventory.get("cpu") or summary["Процессор"]
+        if inventory.get("gpu"):
             summary["Видео"] = ", ".join(
                 f"{d['Name']} (~{(d['AdapterRAM'] or 0) / GB:.1f} ГБ WMI)"
-                for d in (data if isinstance(data, list) else [data])
+                for d in inventory["gpu"]
             )
-        except Exception:
-            pass
     try:
         from llama_cpp import llama_supports_gpu_offload
 
@@ -101,12 +97,52 @@ def status(root):
     return f"ЦП {psutil.cpu_percent(0.15):.0f}% · ОЗУ {psutil.virtual_memory().percent:.0f}% · свободно {shutil.disk_usage(root).free / GB:.1f} ГБ"
 
 
+def readings(data):
+    if not isinstance(data, dict):
+        return []
+    temperatures = []
+    for sensor in data.get("temps") or []:
+        value = sensor.get("Value")
+        if type(value) in (int, float) and -50 < value < 175:
+            temperatures.append(f"{sensor['Name']} {value:.0f} °C")
+    engines = {}
+    for sample in data.get("engines") or []:
+        name = re.sub(r"^pid_\d+_", "", sample.get("Name", ""))
+        value = sample.get("UtilizationPercentage")
+        if name and type(value) in (int, float) and 0 < value <= 100:
+            engines[name] = engines.get(name, 0) + value
+    if engines:
+        temperatures.append(
+            f"Загрузка GPU (самый занятый движок) {min(100, max(engines.values())):.0f}%"
+        )
+    return temperatures
+
+
+def disks():
+    items = []
+    for partition in psutil.disk_partitions(all=False):
+        if os.name == "nt" and "fixed" not in partition.opts.split(","):
+            continue
+        try:
+            info = shutil.disk_usage(partition.mountpoint)
+            items.append(
+                f"{partition.mountpoint}  свободно {info.free / GB:.1f} из {info.total / GB:.1f} ГБ"
+            )
+        except OSError:
+            continue
+    return items
+
+
 def detailed(root):
     start = psutil.net_io_counters()
+    before = time.monotonic()
     s = status(root)
     end = psutil.net_io_counters()
+    elapsed = max(0.001, time.monotonic() - before)
     if start and end:
-        s += f"\nСеть ↓ {(end.bytes_recv - start.bytes_recv) / 153.6:.1f} КБ/с  ↑ {(end.bytes_sent - start.bytes_sent) / 153.6:.1f} КБ/с"
+        up = max(0, end.bytes_sent - start.bytes_sent) / (elapsed * 1024)
+        down = max(0, end.bytes_recv - start.bytes_recv) / (elapsed * 1024)
+        s += f"\nСеть ↓ {down:.1f} КБ/с  ↑ {up:.1f} КБ/с"
     procs = sorted(
         (
             (p.info["memory_info"].rss, p.info["name"] or "?")
@@ -118,7 +154,7 @@ def detailed(root):
     return (
         s
         + "\n"
-        + nvidia()
+        + "\n".join(filter(None, [nvidia(), *readings(query("sensors")), *disks()]))
         + "\nЛидеры по ОЗУ\n"
         + "\n".join(f"{name}   {size // 1048576} МБ" for size, name in procs)
     )

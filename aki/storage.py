@@ -60,13 +60,27 @@ class Store:
                 (kind,),
             ).fetchall()
 
-    def edit(self, kind, i, body):
+    def edit(self, kind, i, body, due=None):
         if SECRET.search(body) or not body.strip():
             raise ValueError("Проверьте текст на секреты или пустые строки.")
         with self.lock, self.db:
-            self.db.execute(
-                "UPDATE items SET body=? WHERE id=? AND kind=?", (body, i, kind)
+            changed = self.db.execute(
+                "UPDATE items SET body=?, due=COALESCE(?,due) WHERE id=? AND kind=?",
+                (body, due if kind == "alarm" else None, i, kind),
             )
+            if changed.rowcount != 1:
+                raise ValueError("Запись уже удалена или событие наступило.")
+
+    def set_task_done(self, i, done):
+        old, new = ("task", "done") if done else ("done", "task")
+        with self.lock, self.db:
+            if (
+                self.db.execute(
+                    "UPDATE items SET kind=? WHERE id=? AND kind=?", (new, i, old)
+                ).rowcount
+                != 1
+            ):
+                raise ValueError("Задача уже изменена.")
 
     def remove(self, kind, i=None):
         with self.lock, self.db:

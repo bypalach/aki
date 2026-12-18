@@ -1,7 +1,8 @@
 """Pinned model catalog and resumable, atomic installation."""
 
 from dataclasses import dataclass
-import hashlib, shutil, tempfile, zipfile, threading
+import hashlib, shutil, tempfile, zipfile, threading, time
+from .asr_manifest import FILES
 from pathlib import Path
 import requests
 
@@ -81,6 +82,42 @@ def digest(p):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+SPEECH_PACK = ("Речь RU", "Диктор", "Silero VAD", "Silero TTS")
+
+
+def valid(root, key, *, full=False):
+    """Check sizes for display, all bytes before loading native model data."""
+    m = CAT[key]
+    dest = Path(root) / m.file
+    try:
+        if dest.is_symlink():
+            return False
+        if m.file not in FILES:
+            return (
+                dest.is_file()
+                and dest.stat().st_size == m.size
+                and (not full or digest(dest) == m.sha)
+            )
+        if not dest.is_dir():
+            return False
+        for name, (size, checksum) in FILES[m.file].items():
+            p = dest / name
+            if p.is_symlink() or not p.is_file() or p.stat().st_size != size:
+                return False
+            if full and (
+                not p.resolve().is_relative_to(dest.resolve()) or digest(p) != checksum
+            ):
+                return False
+        if full:
+            # Vosk auto-detects optional files. Never pass it an unverified extension.
+            return {
+                p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()
+            } == set(FILES[m.file])
+        return True
+    except OSError:
+        return False
+
+
 def download(url, path, size, sha, progress=lambda *_: None):
     partial = path.with_suffix(path.suffix + ".part")
     offset = partial.stat().st_size if partial.exists() else 0
@@ -130,17 +167,40 @@ def install(root, key, progress=lambda *_: None):
         root.mkdir(parents=True, exist_ok=True)
         m = CAT[key]
         dest = root / m.file
-        if dest.is_dir() or dest.is_file() and digest(dest) == m.sha:
+        if valid(root, key, full=True):
+            progress(m.size, m.size)
             return dest
-        archive = m.url.endswith(".zip")
-        path = dest.with_suffix(".zip") if archive else dest
-        download(m.url, path, m.size, m.sha, progress)
+        if dest.is_symlink() or (dest.is_dir() and m.file not in FILES):
+            raise ValueError(
+                "Проверьте путь модели. Папки и ссылки не перезаписываются."
+            )
+        archive = m.file in FILES
+        path = dest.with_name(m.file + ".zip") if archive else dest
+        if not (archive and path.is_file() and digest(path) == m.sha):
+            download(m.url, path, m.size, m.sha, progress)
         if archive:
+            unpacked = sum(item[0] for item in FILES[m.file].values())
+            if shutil.disk_usage(root).free < unpacked:
+                raise ValueError(
+                    "Недостаточно места для распаковки. Проверенный архив оставлен на диске."
+                )
             with (
                 tempfile.TemporaryDirectory(dir=root) as temp,
                 zipfile.ZipFile(path) as z,
             ):
-                z.extractall(temp)
-                (Path(temp) / m.file).rename(dest)
+                # Only extract known relative paths from the pinned archive.
+                for name in FILES[m.file]:
+                    z.extract(f"{m.file}/{name}", temp)
+                if not valid(temp, key, full=True):
+                    raise ValueError("Ошибка целостности распакованной модели.")
+                backup = dest.with_name(f"{m.file}.damaged-{time.time_ns()}")
+                if dest.exists():
+                    dest.rename(backup)
+                try:
+                    (Path(temp) / m.file).rename(dest)
+                except OSError:
+                    if backup.exists() and not dest.exists():
+                        backup.rename(dest)
+                    raise
             path.unlink()
         return dest

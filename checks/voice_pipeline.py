@@ -1,5 +1,5 @@
 """Optional CPU integration check on Windows with local models and a temporary user.
-No microphone, network or system actions are used.
+No microphone or desktop actions. Optional HTTPS test stays on loopback.
 """
 
 import argparse
@@ -16,7 +16,51 @@ from aki.storage import Store
 from aki.voice import Voice, resample, vad
 
 
-def check(models):
+def check_remote(engine, voice, profile, accepted, refused):
+    import socket, requests
+    from types import SimpleNamespace
+    from aki.mobile import Mobile
+
+    state = SimpleNamespace(
+        engine=engine,
+        db=engine.db,
+        voice=voice,
+        profile=profile,
+        bus=Mock(),
+        refresh=Mock(),
+    )
+    service = Mobile(state)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    code = service.start("127.0.0.1", port)
+    try:
+        with requests.Session() as client:
+            client.trust_env = False
+            client.verify = str(engine.db.root / "phone-cert.pem")
+            token = client.post(service.url + "/pair", data=code, timeout=8).json()[
+                "token"
+            ]
+            client.headers.update({"Authorization": "Bearer " + token})
+
+            def send(x):
+                pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+                return client.post(service.url + "/voice", data=pcm, timeout=20)
+
+            r = send(accepted)
+            assert r.status_code == 200 and r.json()["answer"] == "OK", (
+                r.status_code,
+                r.text,
+            )
+            assert send(refused).status_code == 400
+            assert engine.desktop.site.call_count == 2
+            print("PASS HTTPS /voice verified owner and rejected other voice")
+    finally:
+        service.stop()
+        service.thread.join(5)
+
+
+def check(models, phone=False):
     with TemporaryDirectory() as folder, closing(Store(folder)) as db:
         desktop = Mock()
         desktop.site.return_value = "OK"
@@ -50,14 +94,14 @@ def check(models):
         assert profile.path.exists()
         assert not list(Path(folder).glob("*.wav"))
         profile = Profile(db)
-        _, result = say("Аки, открой ютуб")
+        owner_wave, result = say("Аки, открой ютуб")
         accepted = profile.authorize(
             result, indicator=lambda s: print("owner score", s)
         )
         assert accepted == "открой ютуб"
         assert engine.run(accepted, "voice") == "OK"
         desktop.site.assert_called_once_with("https://www.youtube.com/")
-        _, other = say("Аки, открой ютуб", "baya")
+        other_wave, other = say("Аки, открой ютуб", "baya")
         try:
             profile.authorize(
                 other, manual=True, indicator=lambda s: print("other score", s)
@@ -68,6 +112,8 @@ def check(models):
             raise AssertionError(
                 "Unexpected acceptance of a different synthetic speaker"
             )
+        if phone:
+            check_remote(engine, voice, profile, owner_wave, other_wave)
         profile.reset()
         assert not profile.path.exists()
         print("PASS")
@@ -76,4 +122,6 @@ def check(models):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("models", type=Path)
-    check(parser.parse_args().models)
+    parser.add_argument("--phone", action="store_true")
+    args = parser.parse_args()
+    check(args.models, args.phone)

@@ -132,3 +132,112 @@ def test_sequence_partial(e):
     result = e.run("открой приложение и сделай громкость на 55")
     assert "Не удалось" in result and "Громкость 55%" in result
     e.desktop.volume.assert_called_once_with(55)
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("Переведи пять километров в метры", "5000 м"),
+        ("Переведи двадцать три литра в миллилитры", "23000 мл"),
+        ("Конвертируй полтора килограмма в граммы", None),
+        ("Переведи 1,5 килограмма в граммы", "1500 г"),
+        (
+            "Аки, прочитай вслух Три плюс пять и открой браузер",
+            "Три плюс пять и открой браузер",
+        ),
+    ],
+)
+def test_spoken_units_and_reading(e, command, expected):
+    if expected is None:
+        assert e.match(command)[0] is None
+        return
+    assert e.run(command) == expected
+    assert not e.desktop.mock_calls
+
+
+def test_favorite(e):
+    e.desktop.app.return_value = "ok"
+    e.run("Запомни, что мой любимый браузер Chrome.")
+    assert e.run("Открой браузер") == "ok"
+    e.desktop.app.assert_called_once_with("chrome")
+    e.run("Запомни, что моя любимая программа Пайчарм")
+    assert e.run("Открой любимую программу") == "ok"
+    e.desktop.app.assert_called_with("пайчарм")
+    e.run("Запомни, что мой любимый сайт Гитхаб")
+    e.desktop.site.return_value = "ok"
+    assert e.run("Открой любимый сайт") == "ok"
+    e.desktop.site.assert_called_once_with("https://github.com/")
+
+
+def test_weather_city(e, monkeypatch):
+    e.db.set("city", "Пермь")
+    monkeypatch.setattr("aki.web.weather", lambda city: city)
+    assert e.run("Какая сегодня погода в Москве?") == "Москва"
+    assert e.run("Покажи погоду завтра в Казани") == "Казань"
+    assert e.run("Погода завтра") == "Пермь"
+    assert "Что найти" in e.run("Аки, найди информацию")
+    assert not e.desktop.mock_calls
+
+
+def test_local_import_copies_only_allowed_document(e):
+    from aki.files import import_document
+
+    folder = e.db.root / "Documents"
+    src = e.db.root / "Отчёт.TXT"
+    src.write_text("Первая строка", encoding="utf-8")
+    assert import_document(folder, src) == "отчет.txt"
+    assert e.run("Прочитай документ отчёт точка текст") == "Первая строка"
+    src.write_text("Новая версия", encoding="utf-8")
+    with pytest.raises(ValueError):
+        import_document(folder, src)
+    assert (folder / "отчет.txt").read_text(encoding="utf-8") == "Первая строка"
+    assert src.read_text(encoding="utf-8") == "Новая версия"
+    bad = src.with_suffix(".exe")
+    bad.touch()
+    with pytest.raises(ValueError):
+        import_document(folder, bad)
+    assert not e.desktop.mock_calls
+
+
+def test_complete_and_reopen(e):
+    e.run("Добавь задачу Проверить проект.")
+    assert "Недоступно" in e.run("заверши задачу проверить проект", "phone")
+    assert e.run("Заверши задачу проверить проект") == "Задача выполнена."
+    assert e.run("Список задач") == "Список пуст."
+    assert e.run("Выполненные задачи") == "Проверить проект."
+    assert e.run("Верни задачу проверить проект") == "Задача снова в списке."
+    assert e.run("Список задач") == "Проверить проект."
+    e.run("добавь задачу проверить проект")
+    assert "Уточните" in e.run("Заверши задачу проверить проект")
+    assert len(e.db.rows("task")) == 2
+
+
+def test_scenario_cancel_during_wait(e):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    d = dict(
+        name="Тест",
+        phrases=["проверка шагов"],
+        steps=["громкость 40", "ждать 10", "громкость 90"],
+        condition="Всегда",
+        reply="Готово",
+        hotkey="",
+    )
+    reached = threading.Event()
+    e.desktop.volume.side_effect = lambda _: reached.set() or "Первый шаг"
+    e.scenarios.save(d)
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(e.run, "проверка шагов")
+        assert reached.wait(2)
+        e.cancel.set()
+        assert result.result(2) == "Первый шаг\nОтменено."
+    e.desktop.volume.assert_called_once_with(40)
+
+
+def test_no_chaining_while_reading(e):
+    assert (
+        e.run("Пожалуйста прочитай вслух план и открой браузер")
+        == "план и открой браузер"
+    )
+    assert not e.desktop.mock_calls

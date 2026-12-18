@@ -2,7 +2,7 @@
 
 import json, threading, time, re, wave
 import numpy as np
-from .models import CAT, digest
+from .models import CAT, digest, valid
 from .russian import spoken
 
 
@@ -13,6 +13,18 @@ def devices():
         (i, d["name"], d["max_input_channels"], d["max_output_channels"])
         for i, d in enumerate(sd.query_devices())
     ]
+
+
+def selected_device(db, sd, direction):
+    """Fail closed if a hotplug changed the meaning of a stored PortAudio index."""
+    index = db.get(direction)
+    expected = db.get(direction + "_name")
+    data = sd.query_devices(index, direction)
+    if index is not None and expected and data["name"] != expected:
+        raise ValueError(
+            "Устройство изменилось. Выберите его заново в разделе «Голос»."
+        )
+    return index, int(data["default_samplerate"])
 
 
 def resample(x, rate, target=16000):
@@ -30,8 +42,8 @@ def vad(root):
     import sherpa_onnx as so
 
     p = root / "vad.onnx"
-    if not p.is_file():
-        raise ValueError("Установите Silero VAD в разделе моделей.")
+    if not valid(root, "Silero VAD", full=True):
+        raise ValueError("Проверьте Silero VAD в разделе моделей.")
     c = so.VadModelConfig()
     c.silero_vad.model = str(p)
     c.silero_vad.min_silence_duration = 0.65
@@ -45,19 +57,30 @@ class Recognizer:
         self.root = root
         self.guard = threading.Lock()
         self.model = None
+        self.spk = None
 
-    def decode(self, x, *, check_name=True):
+    def decoder(self, with_speaker):
         import vosk
 
         with self.guard:
             if self.model is None:
-                paths = [self.root / CAT[k].file for k in ("Речь RU", "Диктор")]
-                if not all(p.is_dir() for p in paths):
-                    raise ValueError("Скачайте модели речи и диктора.")
+                if not valid(self.root, "Речь RU", full=True):
+                    raise ValueError("Проверьте «Речь RU» в разделе моделей.")
                 vosk.SetLogLevel(-1)
-                self.spk = vosk.SpkModel(str(paths[1]))
-                self.model = vosk.Model(str(paths[0]))
-            r = vosk.KaldiRecognizer(self.model, 16000, self.spk)
+                self.model = vosk.Model(str(self.root / CAT["Речь RU"].file))
+            if not with_speaker:
+                return vosk.KaldiRecognizer(self.model, 16000)
+            if self.spk is None:
+                if not valid(self.root, "Диктор", full=True):
+                    raise ValueError("Проверьте «Диктор» в разделе моделей.")
+                self.spk = vosk.SpkModel(str(self.root / CAT["Диктор"].file))
+            return vosk.KaldiRecognizer(self.model, 16000, self.spk)
+
+    def decode(self, x, *, check_name=True):
+        import vosk
+
+        r = self.decoder(True)
+        with self.guard:
             r.SetWords(True)
             pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
             r.AcceptWaveform(pcm)
@@ -91,18 +114,24 @@ class Recognizer:
             rate = f.getframerate()
             if not 8000 <= rate <= 96000:
                 raise ValueError("Частота должна быть от 8 до 96 кГц.")
+            # Keep the same decoder across buffers, flushing only at ASR endpoints.
+            # This is data processing. A transcript never reaches the command router.
             parts = []
-            while data := f.readframes(rate * 20):
+            recognizer = self.decoder(False)
+            while data := f.readframes(rate // 4):
                 x = (
                     np.frombuffer(data, "<i2")
                     .reshape(-1, f.getnchannels())
                     .mean(axis=1)
                     / 32768
                 )
-                parts.append(
-                    self.decode(resample(x, rate), check_name=False).get("text", "")
+                pcm = (
+                    (np.clip(resample(x, rate), -1, 1) * 32767).astype("<i2").tobytes()
                 )
-            return " ".join(parts)
+                if recognizer.AcceptWaveform(pcm):
+                    parts.append(json.loads(recognizer.Result()).get("text", ""))
+            parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
+            return " ".join(filter(None, parts)) or "Речь не обнаружена."
 
 
 class Voice:
@@ -139,8 +168,9 @@ class Voice:
             import sounddevice as sd
 
             detector = vad(self.root)
-            device = self.db.get("input")
-            rate = int(sd.query_devices(device, "input")["default_samplerate"])
+            if self.cancel.is_set():
+                return
+            device, rate = selected_device(self.db, sd, "input")
             block = round(rate * 512 / 16000)
             with sd.InputStream(
                 device=device,
@@ -175,7 +205,13 @@ class Voice:
                         if self.cancel.is_set():
                             break
                         result = self.rec.decode(audio)
-                        if overlap or self.playing.is_set():
+                        if self.cancel.is_set():
+                            break
+                        if (
+                            overlap
+                            or self.playing.is_set()
+                            or time.monotonic() - self.last_speech < 0.4
+                        ):
                             if result.get("text") in (
                                 "аки замолчи",
                                 "замолчи",
@@ -230,10 +266,7 @@ class Voice:
 
                     if not (self.root / "v4_ru.pt").is_file():
                         raise ValueError("Скачайте Silero TTS или выберите Windows.")
-                    output = self.db.get("output")
-                    output_rate = int(
-                        sd.query_devices(output, "output")["default_samplerate"]
-                    )
+                    output, output_rate = selected_device(self.db, sd, "output")
                     for phrase in re.findall(r".{1,180}(?:\s+|$)", text[:2000], re.S):
                         if ticket != self.epoch:
                             break
@@ -292,6 +325,10 @@ class Voice:
         """Explicit, time-limited recording. Capture and recognition cannot run together."""
         import sounddevice as sd
 
+        if self.db.get("hard_mute", False):
+            raise ValueError(
+                "Микрофон отключён. Используйте кнопку или горячую клавишу."
+            )
         if not 1 <= seconds <= 300:
             raise ValueError("Запись от 1 до 300 секунд.")
         if self.capture and self.capture.is_alive():
@@ -301,10 +338,11 @@ class Voice:
                 raise ValueError("Завершите прослушивание.")
         self.cancel = threading.Event()
         self.capture = threading.current_thread()
-        device = self.db.get("input")
         path = self.db.root / "Documents" / f"запись-{time.time_ns()}.wav"
         try:
-            rate = int(sd.query_devices(device, "input")["default_samplerate"])
+            if self.db.get("hard_mute", False) or self.cancel.is_set():
+                raise ValueError("Микрофон отключён.")
+            device, rate = selected_device(self.db, sd, "input")
             with (
                 sd.InputStream(
                     device=device, samplerate=rate, channels=1, dtype="int16"

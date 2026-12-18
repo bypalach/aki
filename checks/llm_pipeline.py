@@ -19,12 +19,8 @@ def check(models, name):
     with TemporaryDirectory() as directory, closing(Store(directory)) as db:
         db.set("llm", name)
         db.set("mode", "Экономичный")
-        # Point only the read-only model loader at the selected directory.
-        if models.name != "models":
-            raise ValueError("Pass a directory named models")
         engine = create(db, desktop=Mock())
-        original = db.root
-        db.root = models.parent
+        engine.ai.models_root = models
         try:
             start = monotonic()
             assert ":" in engine.run("Который час?")
@@ -39,7 +35,6 @@ def check(models, name):
             assert confirmed == [(1, "время")] and reply == "Отменено."
             assert not engine.desktop.mock_calls
         finally:
-            db.root = original
             engine.ai.unload()
         assert engine.ai.model is None
         print("PASS")

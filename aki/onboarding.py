@@ -3,6 +3,7 @@
 from PySide6.QtCore import QTimer, Qt, QPropertyAnimation
 from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect
 from .art import Core
+from .models import CAT, valid
 
 STEPS = [
     (
@@ -28,7 +29,7 @@ STEPS = [
     (
         9,
         "Загрузка речи",
-        "Скачайте речь RU, диктора и Silero VAD. Для нейросинтеза добавьте Silero TTS. Дождитесь завершения.",
+        "Нажмите «Скачать голосовой набор». Можно выбрать компоненты по одному. Для SAPI компонент Silero TTS необязателен.",
     ),
     (
         6,
@@ -64,7 +65,7 @@ def setup(w):
     card = QFrame()
     card.setObjectName("panel")
     l = column(card, 4)
-    title = label("", "tag")
+    title = label("", "tag", True)
     body = label("", "muted", True)
     w.layout_right.insertWidget(1, card)
 
@@ -77,6 +78,8 @@ def setup(w):
         w.step = i
         page, name, details = STEPS[i]
         w.navigate(page)
+        if i == 0:
+            name = "Добро пожаловать, " + w.db.get("owner", "Палач")[:24]
         title.setText(f"{i + 1:02} / 10    " + name.upper())
         body.setText(details)
         prev.setEnabled(i > 0)
@@ -91,9 +94,7 @@ def setup(w):
 
     prev = button("Назад", lambda: step(w.step - 1), "chip")
     nxt = button("Далее", lambda: step(w.step + 1), "action")
-    l.addWidget(
-        row(title, None, button("Пропустить", lambda: step(10), "chip"), prev, nxt)
-    )
+    l.addWidget(row(title, button("Пропустить", lambda: step(10), "chip"), prev, nxt))
     l.addWidget(body)
     card.hide()
     w.wizard = step
@@ -145,10 +146,11 @@ def startup(w):
     fade.finished.connect(close)
     QTimer.singleShot(
         950,
+        splash,
         lambda: status.setText(
             "Хранилище готово  •  "
-            + str(sum(not b.isEnabled() for b in w.model_buttons.values()))
+            + str(sum(valid(w.voice.root, k) for k in CAT))
             + " моделей на диске"
         ),
     )
-    QTimer.singleShot(1550, fade.start)
+    QTimer.singleShot(1550, splash, fade.start)

@@ -1,8 +1,9 @@
 """Local planner, bounded arithmetic and unit conversion."""
 
 import ast, operator, random, time, math, re
-from datetime import datetime, timedelta
-from .basic import number
+from datetime import datetime
+from .planning import next_time, split_clock
+from .basic import number, choices, NUM
 from .hardware import MODES
 
 OPS = {
@@ -63,11 +64,37 @@ UNITS = [
 ]
 
 
+UNIT_NAMES = {
+    "км": "километр километра километров километры",
+    "м": "метр метра метров метры",
+    "см": "сантиметр сантиметра сантиметров сантиметры",
+    "мм": "миллиметр миллиметра миллиметров миллиметры",
+    "мили": "миля милю миль",
+    "кг": "килограмм килограмма килограммов килограммы",
+    "г": "грамм грамма граммов граммы",
+    "мг": "миллиграмм миллиграмма миллиграммов миллиграммы",
+    "ч": "час часа часов часы",
+    "мин": "минута минуту минуты минут",
+    "сек": "секунда секунду секунды секунд",
+    "л": "литр литра литров литры",
+    "мл": "миллилитр миллилитра миллилитров миллилитры",
+}
+ABBR = {word: name for name, forms in UNIT_NAMES.items() for word in forms.split()}
+AMOUNT = (
+    r"(?:\d{1,9}(?:[.,]\d{1,8})?|(?:"
+    + choices(NUM)
+    + ")(?: (?:"
+    + choices(NUM)
+    + "))?)"
+)
+
+
 def convert(m):
-    n = float(m[1].replace(",", "."))
+    n = float(m[1].replace(",", ".")) if m[1][0].isdigit() else number(m[1])
+    a, b = (ABBR.get(unit, unit) for unit in (m[2], m[3]))
     for group in UNITS:
-        if m[2] in group and m[3] in group:
-            return f"{n * group[m[2]] / group[m[3]]:g} {m[3]}"
+        if a in group and b in group:
+            return f"{n * group[a] / group[b]:g} {b}"
     raise ValueError("Проверьте единицы измерения.")
 
 
@@ -84,9 +111,7 @@ def install(e):
 
     def alarm(due, text):
         db.add("alarm", text, due)
-        return (
-            "Напомню " + datetime.fromtimestamp(due).strftime("%d.%m %H:%M:%S") + "."
-        )
+        return "Напомню " + datetime.fromtimestamp(due).strftime("%d.%m %H:%M:%S") + "."
 
     def timer(m):
         n = int(m[1]) if m[1].isdigit() else number(m[1])
@@ -96,11 +121,13 @@ def install(e):
         return alarm(time.time() + n * scale, m[3] or "Таймер завершён.")
 
     def clock(m):
-        now = datetime.now()
-        due = now.replace(hour=int(m[1]), minute=int(m[2]), second=0, microsecond=0)
-        if due <= now:
-            due += timedelta(days=1)
-        return alarm(due.timestamp(), "Будильник")
+        return alarm(next_time(m[1], m[2]), "Будильник")
+
+    def appointment(m):
+        clock_text, subject = split_clock(m[2])
+        if not subject:
+            raise ValueError("Скажите, о чём напомнить.")
+        return alarm(next_time(m[1], clock_text), subject)
 
     def add(kind, m):
         db.add(kind, m[1])
@@ -127,7 +154,7 @@ def install(e):
     )
     r(
         "convert",
-        r"(?:переведи|конвертируй) (\d+(?:[.,]\d+)?) ([а-я]+) в ([а-я]+)",
+        r"(?:переведи|конвертируй) (" + AMOUNT + r") ([а-я]+) в ([а-я]+)",
         convert,
         "Переведи 5 км в м",
     )
@@ -145,9 +172,16 @@ def install(e):
     )
     r(
         "alarm",
-        r"(?:(?:поставь|установи) )?будильник на (\d\d?)[: ](\d\d)",
+        r"(?:(?:поставь|установи) )?будильник (?:на )?(?:(сегодня|завтра|послезавтра) )?(?:в )?(.+)",
         clock,
-        "Будильник на 07:30",
+        "Будильник на семь тридцать",
+    )
+    r(
+        "appointment",
+        r"напомни (?:мне )?(?:(сегодня|завтра|послезавтра) )?в (.+)",
+        appointment,
+        "Напомни завтра в 14:30 проверить проект",
+        remote=False,
     )
     r(
         "note",
@@ -178,12 +212,41 @@ def install(e):
         remote=False,
     )
     r(
+        "done",
+        r"(?:покажи )?выполненные задачи",
+        lambda m: show("done"),
+        "Выполненные задачи",
+        remote=False,
+    )
+
+    def finish(m):
+        done = m[1] == "заверши"
+        rows = [
+            i
+            for i, text, *_ in db.rows("task" if done else "done")
+            if text.strip().lower().replace("ё", "е").rstrip(".!?") == m[2]
+        ]
+        if len(rows) != 1:
+            raise ValueError(
+                "Уточните название или выберите задачу в разделе «Память»."
+            )
+        db.set_task_done(rows[0], done)
+        return "Задача выполнена." if done else "Задача снова в списке."
+
+    r(
+        "task_change",
+        r"(заверши|верни) задачу (.+)",
+        finish,
+        "Заверши задачу проверить почту",
+        2,
+    )
+    r(
         "calendar",
         "календарь|мои напоминания",
         lambda m: (
             "\n".join(
                 datetime.fromtimestamp(t).strftime("%d.%m %H:%M") + "  " + v
-                for _, v, t, _ in reversed(db.rows("alarm"))
+                for _, v, t, _ in sorted(db.rows("alarm"), key=lambda item: item[2])
             )
             or "Событий нет."
         ),

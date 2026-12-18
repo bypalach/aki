@@ -14,14 +14,14 @@ def encode(image):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def describe(e, uri):
+def describe(e, uri, *, max_tokens=450):
     from llama_cpp import Llama
     from llama_cpp.llama_chat_format import Qwen25VLChatHandler
 
     paths = []
     for key in ("Qwen2.5-VL 7B", "Проектор VL"):
         m = CAT[key]
-        p = e.db.root / "models" / m.file
+        p = e.ai.models_root / m.file
         if not p.exists():
             raise ValueError("Установите Qwen2.5-VL 7B и проектор VL.")
         if digest(p) != m.sha:
@@ -33,7 +33,8 @@ def describe(e, uri):
         model_path=paths[0],
         chat_handler=handler,
         n_ctx=4096,
-        n_threads=min(6, os.cpu_count() or 2),
+        n_threads=min(6, max(1, (os.cpu_count() or 2) - 1)),
+        n_threads_batch=min(6, max(1, (os.cpu_count() or 2) - 1)),
         n_gpu_layers=0,
         verbose=False,
     ) as model:
@@ -51,7 +52,7 @@ def describe(e, uri):
                     ],
                 },
             ],
-            max_tokens=450,
+            max_tokens=max_tokens,
             temperature=0.25,
         )
         return data["choices"][0]["message"]["content"]
@@ -69,9 +70,7 @@ def install(e):
         return describe(e, uri)
 
     def screen(m):
-        from PIL import ImageGrab
-
-        with ImageGrab.grab() as im:
+        with e.capture_screen() as im:
             uri = encode(im)
         return describe(e, uri)
 

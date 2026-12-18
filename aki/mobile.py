@@ -116,6 +116,10 @@ class Sessions:
             self.until = time.monotonic() + 180
             return self.pin
 
+    def remaining(self):
+        with self.lock:
+            return max(0, int(self.until - time.monotonic() + 0.999)) if self.pin else 0
+
     def limit(self, key, n):
         with self.lock:
             now = time.monotonic()
@@ -233,12 +237,19 @@ def app_for(owner):
             data = await body(req, 16000 * 2 * 16)
             if len(data) < 8000 or len(data) % 2:
                 raise HTTPException(400, "Нужна речь PCM16.")
+            if not owner.voice_slot.acquire(blocking=False):
+                raise HTTPException(409, "Обработка голоса уже идёт.")
             try:
+                sessions.check(auth)
                 cmd = await run_in_threadpool(owner.decode, data)
+            except HTTPException:
+                raise
             except Exception:
                 raise HTTPException(
                     400, "Повторите фразу и проверьте голосовой профиль."
                 )
+            finally:
+                owner.voice_slot.release()
         else:
             try:
                 cmd = (await body(req, 1024)).decode("utf-8")
@@ -260,6 +271,7 @@ class Mobile:
         self.cancel = threading.Event()
         self.thread = None
         self.notifications = deque(maxlen=10)
+        self.voice_slot = threading.Lock()
 
     def overview(self):
         return dict(
@@ -350,10 +362,33 @@ def panel(w):
     sessions = QListWidget()
 
     def refresh():
+        active = service.sessions.current()
+        if [sessions.item(i).data(Qt.UserRole) for i in range(sessions.count())] == [
+            key for key, _ in active
+        ]:
+            return
         sessions.clear()
-        for key, ip in service.sessions.current():
+        for key, ip in active:
             sessions.addItem(ip + "   •   " + key[:8])
             sessions.item(sessions.count() - 1).setData(Qt.UserRole, key)
+
+    def heartbeat():
+        if not renew.isEnabled():
+            return
+        if not service.thread or not service.thread.is_alive():
+            disable()
+            w.error("Панель остановлена. Проверьте подключение к сети.")
+            return
+        seconds = service.sessions.remaining()
+        if seconds:
+            code.setText(
+                f"Код   {service.sessions.pin}   •   {seconds // 60}:{seconds % 60:02}"
+            )
+        else:
+            code.setText("Код использован или истёк")
+        refresh()
+
+    w.phone_heartbeat = heartbeat
 
     def revoke():
         if item := sessions.currentItem():
@@ -361,7 +396,9 @@ def panel(w):
             refresh()
 
     def issued(pin):
-        code.setText("Код   " + pin + "   •   3 мин")
+        if service.cancel.is_set():
+            return
+        code.setText("Код   " + pin + "   •   3:00")
         details.setText(
             service.url
             + "\nСверьте SHA-256 сертификата перед вводом кода.\n"

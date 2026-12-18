@@ -22,6 +22,14 @@ def test_phone_browser(tmp_path):
         engine=e, db=e.db, scenarios=e.scenarios, bus=Mock(), refresh=Mock()
     )
     mobile = Mobile(w)
+    seen = []
+
+    def decode(data):
+        assert 8000 <= len(data) <= 480000 and len(data) % 2 == 0
+        seen.append(len(data))
+        return "посчитай 9*7"
+
+    mobile.decode = decode
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -37,7 +45,11 @@ def test_phone_browser(tmp_path):
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 executable_path=os.environ["AKI_BROWSER"],
-                args=["--ignore-certificate-errors-spki-list=" + digest],
+                args=[
+                    "--ignore-certificate-errors-spki-list=" + digest,
+                    "--use-fake-ui-for-media-stream",
+                    "--use-fake-device-for-media-stream",
+                ],
             )
             page = browser.new_page(
                 viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
@@ -56,7 +68,28 @@ def test_phone_browser(tmp_path):
                 assert page.evaluate(
                     "document.documentElement.scrollWidth<=window.innerWidth"
                 )
-            page.click("#exit")
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.click("#mic")
+            page.wait_for_selector("#cancel:visible")
+            page.click("#cancel")
+            expect(page.locator("#answer")).to_have_text("Запись отменена.")
+            assert not seen
+            page.click("#mic")
+            page.wait_for_selector("#cancel:visible")
+            page.wait_for_timeout(
+                850
+            )  # collect PCM from Chromium's simulated capture source
+            page.click("#mic")
+            expect(page.locator("#answer")).to_have_text("63")
+            assert len(seen) == 1
+            page.context.set_offline(True)
+            page.click("#refresh")
+            expect(page.locator("#answer")).to_contain_text("Связь с ПК потеряна")
+            page.context.set_offline(False)
+            with page.expect_response(
+                lambda response: response.url.endswith("/logout")
+            ):
+                page.click("#exit")
             page.wait_for_selector("#connect:visible")
             assert not mobile.sessions.current()
             browser.close()

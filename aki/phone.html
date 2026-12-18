@@ -1,58 +1,154 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>AKI • Пульт</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;padding:22px 18px 60px;max-width:580px;background:radial-gradient(ellipse at 100% 0,#370816,transparent 48%),#08090c;color:#e8e8e8;font:16px system-ui;min-height:100vh}header{display:flex;align-items:center;justify-content:space-between}h1{letter-spacing:.22em;font-weight:600}h1:before{content:"△ ";color:#ff304f}section{background:#13141bee;border-radius:20px;padding:17px;margin:14px 0;border:1px solid #292931}h2{font-size:12px;color:#ff6b81;letter-spacing:2px;text-transform:uppercase}button,input{border-radius:13px;padding:13px;font:inherit;color:inherit;background:#22242e;border:1px solid #343640;min-width:0}button{cursor:pointer}button:active{background:#8b0017}input{width:100%;accent-color:#ff304f}form,.line{display:flex;gap:8px;margin:10px 0}.line>*{flex:1}.primary{background:#d90429;border-color:#ff304f}p{line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}small{color:#a9aab7}#apps button{margin:3px}#answer{max-height:36vh;overflow:auto}button:disabled{opacity:.45}
+*{box-sizing:border-box}body{margin:auto;padding:22px 18px 60px;max-width:580px;background:radial-gradient(ellipse at 100% 0,#370816,transparent 48%),#08090c;color:#e8e8e8;font:16px system-ui;min-height:100vh}header{display:flex;align-items:center;justify-content:space-between}h1{letter-spacing:.22em;font-weight:600}h1:before{content:"△ ";color:#ff304f}section{background:#13141bee;border-radius:20px;padding:17px;margin:14px 0;border:1px solid #292931}h2{font-size:12px;color:#ff6b81;letter-spacing:2px;text-transform:uppercase}button,input{border-radius:13px;padding:13px;font:inherit;color:inherit;background:#22242e;border:1px solid #343640;min-width:0}button{cursor:pointer}button:active{background:#8b0017}input{width:100%;accent-color:#ff304f}form,.line{display:flex;gap:8px;margin:10px 0}.line>*{flex:1}.primary{background:#d90429;border-color:#ff304f}p{line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}small{color:#a9aab7}#apps button{margin:3px;overflow-wrap:anywhere;max-width:100%}#mic.record{background:#8b0017}#answer{max-height:36vh;overflow:auto}button:disabled{opacity:.45}
 </style>
 <header><h1>AKI</h1><small>Локальный пульт</small></header>
-<section id="connect"><h2>Сопряжение</h2><small>Введите одноразовый код с экрана ПК.</small><form id="pair"><input id="pin" inputmode="numeric" autocomplete="off" required maxlength="8" placeholder="8 цифр"><button class="primary">Войти</button></form></section>
+<section id="connect"><h2>Сопряжение</h2><small>Введите одноразовый код с экрана ПК.</small><form id="pair"><input id="pin" aria-label="Код сопряжения" inputmode="numeric" pattern="[0-9]{8}" autocomplete="off" required maxlength="8" placeholder="8 цифр"><button class="primary">Войти</button></form></section>
 <p id="answer" role="status"></p>
 <main hidden id="main">
-<section><h2>Команда</h2><form id="send"><input id="text" required maxlength="300" placeholder="Введите команду"><button class="primary">➜</button></form><div class="line"><button id="mic">Говорить</button><button id="refresh">Состояние</button></div><small id="stats"></small></section>
+<section><h2>Команда</h2><form id="send"><input aria-label="Команда" id="text" required maxlength="300" placeholder="Введите команду"><button aria-label="Отправить" class="primary">➜</button></form><div class="line"><button id="mic">Говорить</button><button id="refresh">Состояние</button></div><button id="cancel" hidden>Отменить запись</button><small id="stats"></small></section>
 <section><h2>Громкость <span id="value"></span></h2><input id="volume" type="range" min="0" max="100" aria-label="Установить громкость"><div class="line"><button data-c="предыдущий трек">Назад</button><button data-c="пауза">Пауза</button><button data-c="следующий трек">Далее</button></div></section>
 <section><h2>Программы и сценарии</h2><div id="apps"></div><h2>Уведомления</h2><p id="notices"></p></section><button id="exit">Завершить сеанс</button>
 </main><script>
-const $=id=>document.getElementById(id)
-let token=sessionStorage.aki||'', stopRecording
-function update(){ $('connect').hidden=!!token; $('main').hidden=!token }
-function reset(){token='';sessionStorage.removeItem('aki');update()}
-async function api(op,body=''){
- try{
- const r=await fetch('/'+op,{method:'POST',headers:token?{Authorization:'Bearer '+token}:{},body,signal:AbortSignal.timeout(45000)})
- const data=await r.json()
- if(r.status===401)reset()
- if(!r.ok)throw Error(data.detail||'Ошибка соединения')
- if(op==='status'){
- $('stats').textContent=data.answer
- $('notices').textContent=data.notifications.join('\n')||'Нет уведомлений'
- $('apps').replaceChildren()
- for(const cmd of [...data.programs.map(x=>'открой '+x),...data.scenarios]){
- const b=document.createElement('button');b.textContent=cmd;b.onclick=()=>api('command',cmd);$('apps').append(b)}
- if(!$('apps').children.length)$('apps').textContent='Добавьте на компьютере'
- }else if(op==='pair'){token=data.token;sessionStorage.aki=token;update();$('answer').textContent='Подключено';api('status')}
- else $('answer').textContent=data.answer||'Нет ответа'
- }catch(e){$('answer').textContent=e.message}
+'use strict'
+const $ = id => document.getElementById(id)
+let token = sessionStorage.aki || '', stopRecording, captureId = 0
+function update() {
+  $('connect').hidden = !!token
+  $('main').hidden = !token
 }
-$('pair').onsubmit=e=>{e.preventDefault();api('pair',$('pin').value);$('pin').value=''}
-$('send').onsubmit=e=>{e.preventDefault();api('command',$('text').value);$('text').value=''}
-$('exit').onclick=async()=>{await api('logout');reset()}
-$('refresh').onclick=()=>api('status')
-$('volume').oninput=e=>$('value').textContent=e.target.value+'%'
-$('volume').onchange=e=>api('command','громкость '+e.target.value)
-document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>api('command',b.dataset.c))
-$('mic').onclick=async()=>{
- if(stopRecording)return stopRecording()
- let ctx,stream,timer;const btn=$('mic')
- btn.disabled=true
- try{
- ctx=new AudioContext();await ctx.resume()
- stream=await navigator.mediaDevices.getUserMedia({audio:true})
- const src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1),pcm=new Int16Array(240000)
- let pos=0
- proc.onaudioprocess=e=>{const x=e.inputBuffer.getChannelData(0);for(let j=0;j<x.length&&pos<pcm.length;j+=ctx.sampleRate/16000)pcm[pos++]=Math.max(-1,Math.min(1,x[Math.floor(j)]))*32767}
- src.connect(proc);proc.connect(ctx.destination)
- stopRecording=()=>{clearTimeout(timer);stopRecording=null;proc.disconnect();src.disconnect();stream.getTracks().forEach(t=>t.stop());ctx.close();btn.textContent='Говорить';api('voice',pcm.slice(0,pos))}
- timer=setTimeout(stopRecording,15000);btn.textContent='Стоп и отправить'
- }catch(e){stream?.getTracks().forEach(t=>t.stop());ctx?.close();$('answer').textContent='Нужны доверенный HTTPS и разрешение микрофона.'}
- finally{btn.disabled=false}
+function cancelCapture() {
+  captureId += 1
+  if (stopRecording) stopRecording(false)
 }
-update();if(token)api('status')
+function reset() {
+  cancelCapture()
+  token = ''
+  sessionStorage.removeItem('aki')
+  $('text').value = ''
+  $('apps').replaceChildren()
+  $('notices').textContent = $('stats').textContent = ''
+  update()
+}
+async function api(op, body = '') {
+  const issuedFor = token
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 45000)
+  try {
+    const r = await fetch('/' + op, {
+      method: 'POST',
+      headers: token ? {Authorization: 'Bearer ' + token} : {},
+      body, signal: controller.signal
+    })
+    const data = await r.json()
+    if (issuedFor !== token) return
+    if (r.status === 401) reset()
+    if (!r.ok) throw Error(data.detail || 'Ошибка соединения')
+    if (op === 'status') {
+      $('stats').textContent = data.answer
+      $('notices').textContent = data.notifications.join('\n') || 'Нет уведомлений'
+      $('apps').replaceChildren()
+      for (const cmd of [...data.programs.map(x => 'открой ' + x), ...data.scenarios]) {
+        const b = document.createElement('button')
+        b.textContent = cmd
+        b.onclick = () => api('command', cmd)
+        $('apps').append(b)
+      }
+      if (!$('apps').children.length) $('apps').textContent = 'Добавьте на компьютере'
+    } else if (op === 'pair') {
+      token = data.token
+      sessionStorage.aki = token
+      update()
+      $('answer').textContent = 'Подключено'
+      api('status')
+    } else $('answer').textContent = data.answer || 'Нет ответа'
+  } catch (e) {
+    $('answer').textContent = e.name === 'AbortError' || e instanceof TypeError
+      ? 'Связь с ПК потеряна. Проверьте результат на компьютере. Команда не повторялась.' : e.message
+  } finally { clearTimeout(timeout) }
+}
+$('pair').onsubmit = e => {
+  e.preventDefault()
+  api('pair', $('pin').value)
+  $('pin').value = ''
+}
+$('send').onsubmit = e => {
+  e.preventDefault()
+  api('command', $('text').value)
+  $('text').value = ''
+}
+$('exit').onclick = async () => {
+  cancelCapture()
+  const pending = api('logout')
+  reset()
+  $('answer').textContent = 'Сеанс закрыт на телефоне.'
+  await pending
+}
+$('refresh').onclick = () => api('status')
+$('volume').oninput = e => $('value').textContent = e.target.value + '%'
+$('volume').onchange = e => api('command', 'громкость ' + e.target.value)
+document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => api('command', b.dataset.c))
+$('cancel').onclick = cancelCapture
+window.addEventListener('pagehide', cancelCapture)
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelCapture() })
+$('mic').onclick = async () => {
+  if (stopRecording) return stopRecording(true)
+  const btn = $('mic'), ticket = ++captureId
+  let ctx, stream, timer
+  btn.disabled = true
+  try {
+    ctx = new AudioContext()
+    await ctx.resume()
+    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}})
+    if (ticket !== captureId || !token) {
+      stream.getTracks().forEach(t => t.stop())
+      ctx.close()
+      return
+    }
+    const src = ctx.createMediaStreamSource(stream)
+    const proc = ctx.createScriptProcessor(2048, 1, 1), pcm = new Int16Array(240000)
+    let pos = 0, phase = 0, sum = 0, count = 0
+    proc.onaudioprocess = e => {
+      const x = e.inputBuffer.getChannelData(0)
+      for (let j = 0; j < x.length && pos < pcm.length; j++) {
+        phase += 16000
+        sum += x[j]
+        count++
+        if (phase >= ctx.sampleRate) {
+          pcm[pos++] = Math.max(-1, Math.min(1, sum / count)) * 32767
+          phase -= ctx.sampleRate
+          sum = count = 0
+        }
+      }
+    }
+    src.connect(proc)
+    proc.connect(ctx.destination)
+    stopRecording = send => {
+      clearTimeout(timer)
+      stopRecording = null
+      proc.onaudioprocess = null
+      proc.disconnect()
+      src.disconnect()
+      stream.getTracks().forEach(t => t.stop())
+      ctx.close()
+      btn.classList.remove('record')
+      btn.textContent = 'Говорить'
+      $('cancel').hidden = true
+      if (send && ticket === captureId && token) api('voice', pcm.slice(0, pos))
+      else $('answer').textContent = 'Запись отменена.'
+      pcm.fill(0)
+    }
+    stream.getAudioTracks()[0].onended = cancelCapture
+    timer = setTimeout(() => { if (stopRecording) stopRecording(true) }, 15000)
+    btn.textContent = 'Стоп и отправить'
+    btn.classList.add('record')
+    $('cancel').hidden = false
+  } catch (e) {
+    stream?.getTracks().forEach(t => t.stop())
+    ctx?.close()
+    $('answer').textContent = 'Нужны доверенный HTTPS и разрешение микрофона.'
+  } finally { btn.disabled = false }
+}
+update()
+if (token) api('status')
 </script></html>

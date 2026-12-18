@@ -133,3 +133,54 @@ def test_hotkey():
     assert parse("Ctrl+Space") == (0x4002, 32)
     with pytest.raises(ValueError):
         parse("Space")
+
+
+def test_asr_archive_is_checked_and_repaired(tmp_path, monkeypatch):
+    from aki import models
+    import io, zipfile
+
+    model_name = "proof"
+    folder = "example-1.0"
+    z = io.BytesIO()
+    with zipfile.ZipFile(z, "w") as archive:
+        archive.writestr(folder + "/am/file.bin", DATA)
+        archive.writestr("../never-created", b"unlisted")
+    raw = z.getvalue()
+    monkeypatch.setitem(
+        models.CAT,
+        model_name,
+        models.Model(
+            folder,
+            len(raw),
+            hashlib.sha256(raw).hexdigest(),
+            "https://example.invalid/data.zip",
+        ),
+    )
+    monkeypatch.setitem(models.FILES, folder, {"am/file.bin": (len(DATA), SHA)})
+    fetch = Mock(side_effect=lambda *a, **kw: Response(raw))
+    monkeypatch.setattr("aki.models.requests.get", fetch)
+    p = models.install(tmp_path, model_name)
+    assert models.valid(tmp_path, model_name, full=True)
+    assert not (tmp_path / "never-created").exists()
+    assert models.install(tmp_path, model_name) == p and fetch.call_count == 1
+    (p / "am/file.bin").write_bytes(b"x" * len(DATA))
+    assert not models.valid(tmp_path, model_name, full=True)
+    models.install(tmp_path, model_name)
+    assert models.valid(tmp_path, model_name, full=True) and fetch.call_count == 2
+    assert len(list(tmp_path.glob("*.damaged-*"))) == 1
+    (p / "other.bin").write_bytes(b"untrusted")
+    assert not models.valid(tmp_path, model_name, full=True)
+
+
+def test_pause_keeps_partial(tmp_path, monkeypatch):
+    f = tmp_path / "model.bin"
+
+    def stop(n, size):
+        raise InterruptedError()
+
+    monkeypatch.setattr(
+        "aki.models.requests.get", Mock(return_value=Response(DATA[:3]))
+    )
+    with pytest.raises(InterruptedError):
+        download("https://example.invalid", f, len(DATA), SHA, stop)
+    assert f.with_suffix(".bin.part").read_bytes() == DATA[:3] and not f.exists()

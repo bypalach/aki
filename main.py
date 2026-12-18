@@ -45,7 +45,19 @@ def smoke(app, output, models=None):
             if not np.allclose(w.profile.load(), unit(np.ones(128))):
                 raise RuntimeError("DPAPI round trip")
             w.profile.reset()
-            log("OK Win32 / DPAPI")
+            from aki.conversation import Conversation
+
+            db.set("keep_dialog", True)
+            w.engine.chat.add(0, "Тестовый вопрос", "Тестовый ответ")
+            reopened = Conversation(db)
+            if (
+                not reopened.history
+                or reopened.history[-1]["content"] != "Тестовый ответ"
+            ):
+                raise RuntimeError("DPAPI conversation")
+            reopened.clear()
+            db.set("keep_dialog", False)
+            log("OK Win32 / DPAPI / protected context")
         import vosk, sherpa_onnx, llama_cpp, uvicorn  # noqa: F401
 
         if os.name == "nt":
@@ -83,6 +95,33 @@ def smoke(app, output, models=None):
                 service.stop()
                 if service.thread:
                     service.thread.join(5)
+        if "--check-llm" in sys.argv:
+            db.set("mode", "Экономичный")
+            db.set("llm", "Qwen3 1.7B")
+            brain = w.engine.ai
+            brain.models_root = Path(sys.argv[sys.argv.index("--check-llm") + 1])
+            # Never operate the desktop or request a real user's confirmation in diagnostics.
+            confirmed = []
+            w.engine.confirm = lambda level, cmd: (
+                confirmed.append((level, cmd)) or False
+            )
+            try:
+                reply = w.engine.run(
+                    "Переведи на английский слово радуга. Только перевод."
+                )
+                if "rainbow" not in reply.lower():
+                    raise RuntimeError(
+                        "Qwen3 did not produce the expected translation: " + reply[:120]
+                    )
+                log("OK Qwen3 1.7B / translation")
+                reply = w.engine.run("Выполни покажи текущее время")
+                if confirmed != [(1, "время")] or reply != "Отменено.":
+                    raise RuntimeError(
+                        "Qwen3 proposal: " + str(confirmed) + "/" + reply[:120]
+                    )
+                log("OK Qwen3 / structured action / refused")
+            finally:
+                brain.unload()
         import torch
 
         log("OK torch " + torch.__version__)

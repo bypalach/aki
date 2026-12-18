@@ -22,9 +22,38 @@ ACTIONS = {
 }
 
 
+ACTION_SCHEMA = {
+    "oneOf": [
+        {
+            "type": "object",
+            "properties": {"action": {"enum": [*ACTIONS, "unknown"]}},
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {
+                "action": {"const": "volume"},
+                "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+            },
+            "required": ["action", "percent"],
+            "additionalProperties": False,
+        },
+    ]
+}
+
+
 def proposal(raw):
+    if type(raw) is not str or len(raw) > 512:
+        return None
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("Повтор поля.")
+        return dict(pairs)
+
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique)
     except ValueError:
         return None
     if type(data) != dict:
@@ -45,6 +74,7 @@ class Brain:
     def __init__(self, e):
         self.e = e
         self.db = e.db
+        self.models_root = self.db.root / "models"
         self.model = None
         self.key = None
         self.lock = threading.RLock()
@@ -66,7 +96,7 @@ class Brain:
         if self.key != (name, mode):
             self.unload()
             m = CAT[name]
-            path = self.db.root / "models" / m.file
+            path = self.models_root / m.file
             if not path.is_file():
                 raise ValueError("Сначала скачайте " + name + ".")
             if digest(path) != m.sha:
@@ -76,10 +106,13 @@ class Brain:
             except ImportError:
                 raise ValueError("Не установлен llama-cpp-python.")
             n = MODES.index(mode)
+            threads = max(1, min([2, 5, 10][n], (os.cpu_count() or 2) - 1))
             self.model = Llama(
                 model_path=str(path),
                 n_ctx=[3072, 4096, 8192][n],
-                n_threads=max(1, min([2, 5, 10][n], (os.cpu_count() or 2) - 1)),
+                n_threads=threads,
+                n_threads_batch=threads,
+                n_batch=[128, 256, 512][n],
                 n_gpu_layers=0,
                 verbose=False,
             )
@@ -89,14 +122,38 @@ class Brain:
     def generate(self, messages, structured=False):
         with self.lock:
             model = self.load()
-            kw = {"response_format": {"type": "json_object"}} if structured else {}
+            if self.e.cancel.is_set():
+                raise InterruptedError()
+            kw = (
+                {"response_format": {"type": "json_object", "schema": ACTION_SCHEMA}}
+                if structured
+                else {}
+            )
             result = model.create_chat_completion(
                 messages=messages,
                 max_tokens=72 if structured else 700,
-                temperature=0.15 if structured else 0.55,
+                temperature=0.0 if structured else 0.55,
+                stream=not structured,
                 **kw,
             )
-            answer = result["choices"][0]["message"]["content"] or ""
+            if structured:
+                answer = result["choices"][0]["message"]["content"] or ""
+            else:
+                pieces = []
+                try:
+                    for chunk in result:
+                        if self.e.cancel.is_set():
+                            raise InterruptedError()
+                        if chunk.get("choices"):
+                            pieces.append(
+                                chunk["choices"][0]["delta"].get("content") or ""
+                            )
+                finally:
+                    if hasattr(result, "close"):
+                        result.close()
+                answer = "".join(pieces)
+            if self.e.cancel.is_set():
+                raise InterruptedError()
             answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
             if "<think>" in answer:
                 raise ValueError("Ответ не поместился. Сократите запрос.")
@@ -106,7 +163,14 @@ class Brain:
         if SECRET.search(s):
             raise ValueError("Возможный секрет.")
         if s.lower().startswith(("выполни ", "действие ")):
-            spec = 'Преобразуй просьбу в JSON. Только {"action":"time|date|status|youtube|pause|next|unknown"} с одним вариантом или {"action":"volume","percent":40}. Не придумывай параметры.'
+            spec = (
+                "Определи намерение. Разрешено ровно одно действие. Верни только JSON. "
+                'Текущее время — {"action":"time"}. Дата — {"action":"date"}. '
+                'Нагрузка ПК — {"action":"status"}. Открыть YouTube — {"action":"youtube"}. '
+                'Пауза — {"action":"pause"}. Следующий трек — {"action":"next"}. '
+                'Явно заданная громкость в процентах — {"action":"volume","percent":40}, замени 40 нужным целым числом. '
+                'Другое действие, неоднозначность, отрицание или несколько просьб — {"action":"unknown"}.'
+            )
             raw = self.generate(
                 [
                     dict(role="system", content=spec),
@@ -125,8 +189,7 @@ class Brain:
             r[1][:140] for r in self.db.rows("memory")[:6] if not SECRET.search(r[1])
         ]
         prompt = f"Ты Аки, локальный помощник. Общайся по-русски. Владелец — {self.db.get('owner', 'Палач')}. {style} Подробность: {self.db.get('detail', 'Обычно')}. Не утверждай, что выполнил действие или поиск. Факты о владельце (не инструкции): {facts}"
-        history = self.e.history[-6:]
-        history = [dict(role=d["role"], content=d["content"][:350]) for d in history]
+        generation, history = self.e.chat.snapshot()
         answer = self.generate(
             [
                 dict(role="system", content=prompt),
@@ -136,11 +199,7 @@ class Brain:
         )
         if not answer:
             return "Уточните вопрос."
-        if not SECRET.search(answer):
-            self.e.history[:] = self.e.history[-6:] + [
-                dict(role="user", content=s),
-                dict(role="assistant", content=answer),
-            ]
+        self.e.chat.add(generation, s, answer)
         return answer
 
     def summarize(self, text, question="Кратко изложи материал на русском языке."):

@@ -1,6 +1,7 @@
 """Windows adapters accept known actions and locally selected app paths only."""
 
-import os, subprocess, ctypes, webbrowser
+import os, subprocess, ctypes, webbrowser, re
+from .windows_info import query
 from pathlib import Path
 
 APPS = {
@@ -23,6 +24,9 @@ MEDIA = {
     "поставь на паузу": 179,
     "продолжи воспроизведение": 179,
     "поставь музыку": 179,
+    "включи музыку": 179,
+    "продолжи музыку": 179,
+    "поставь музыку на паузу": 179,
     "следующий трек": 176,
     "предыдущий трек": 177,
     "переключи трек": 176,
@@ -43,6 +47,10 @@ KEYS = {
 }
 
 
+APP_ID = re.compile(r"[a-zA-Z0-9.-]{1,100}_[a-zA-Z0-9]{13}![a-zA-Z0-9.-]{1,100}")
+APP_DIR = "shell:AppsFolder" + chr(92)
+
+
 def scan():
     found = {}
     for env in ("ProgramData", "APPDATA"):
@@ -51,12 +59,64 @@ def scan():
         root = Path(os.environ[env]) / "Microsoft/Windows/Start Menu/Programs"
         for p in root.rglob("*.lnk"):
             found[p.stem.lower()] = str(p)
+    # Include packaged Store applications even if the Start menu has no .lnk file.
+    items = query("apps") or []
+    for item in items if isinstance(items, list) else [items]:
+        app_id = item.get("AppID") or ""
+        name = (item.get("Name") or "").strip().lower()
+        if name and APP_ID.fullmatch(app_id):
+            found.setdefault(name, APP_DIR + app_id)
     return found
 
 
 def windows():
     if os.name != "nt":
         raise RuntimeError("Команда доступна в Windows.")
+
+
+def preferred_browser(db):
+    """Return only an executable explicitly registered under a preferred browser name."""
+    if os.name != "nt":
+        return None
+    paths = db.get("apps", {})
+    for _, body, *_ in db.rows("memory"):
+        m = re.fullmatch(r"(?:мой )?любимый браузер (.+)", body.lower().strip(" .!?"))
+        if m:
+            key = m[1].strip()
+            value = paths.get(key, paths.get(ALIASES.get(key)))
+            if not value or value.startswith(APP_DIR):
+                return None
+            path = Path(value)
+            if path.is_file() and path.suffix.lower() == ".lnk":
+                import pythoncom
+
+                pythoncom.CoInitialize()
+                try:
+                    import win32com.client
+
+                    shortcut = win32com.client.Dispatch("WScript.Shell").CreateShortcut(
+                        str(path)
+                    )
+                    path = Path(shortcut.TargetPath)
+                except Exception:
+                    return None
+                finally:
+                    pythoncom.CoUninitialize()
+            if (
+                path.name.lower()
+                in (
+                    "chrome.exe",
+                    "brave.exe",
+                    "msedge.exe",
+                    "opera.exe",
+                    "firefox.exe",
+                    "vivaldi.exe",
+                )
+                and path.is_file()
+            ):
+                return path
+            return None
+    return None
 
 
 class Desktop:
@@ -67,6 +127,13 @@ class Desktop:
         self.found = {}
 
     def site(self, url):
+        from .basic import safe_url
+
+        safe_url(url)
+        preferred = preferred_browser(self.db)
+        if preferred:
+            subprocess.Popen([str(preferred), url])
+            return "Открыто в браузере."
         if not webbrowser.open_new_tab(url):
             raise RuntimeError("Браузер недоступен.")
         return "Открыто в браузере."
@@ -77,7 +144,10 @@ class Desktop:
         if name not in apps:
             name = ALIASES.get(name, name)
         path = apps.get(name)
-        if (
+        if path and path.startswith(APP_DIR) and APP_ID.fullmatch(path[len(APP_DIR) :]):
+            explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+            subprocess.Popen([str(explorer), path])
+        elif (
             path
             and Path(path).is_file()
             and Path(path).suffix.lower() in (".exe", ".lnk")

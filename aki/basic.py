@@ -4,6 +4,7 @@ from urllib.parse import quote_plus, urlsplit
 import re
 from .windows import Desktop, MEDIA, KEYS
 from .hardware import status, detailed
+from .core import clean
 
 SITES = {
     "ютуб": "https://www.youtube.com/",
@@ -95,7 +96,7 @@ def install(e, d=None):
     )
     reg(
         "monitor",
-        r"покажи процессы|подробная нагрузка|скорость сети|загрузка видеокарты",
+        r"покажи процессы|подробная нагрузка|скорость сети|загрузка видеокарты|температура(?: процессора| компонентов| видеокарты)?|место на дисках",
         lambda m: detailed(e.db.root),
         "Покажи процессы",
         remote=False,
@@ -146,6 +147,15 @@ def install(e, d=None):
 
     def search(m):
         kind = m[1] or ""
+        if m[2] in (
+            "информацию",
+            "информацию о",
+            "там",
+            "картинки",
+            "видео",
+            "в интернете",
+        ):
+            return "Что найти? Назовите тему после слова «найди»."
         q = quote_plus(m[2])
         if kind == "там" and e.context == "youtube" or re.search(YT, kind):
             return go("https://www.youtube.com/results?search_query=" + q, "youtube")
@@ -167,6 +177,22 @@ def install(e, d=None):
 
     def app(m):
         name = re.sub("^браузер(?:а|ов|ом)$", "браузер", m[1])
+        if name in (
+            "любимую программу",
+            "любимое приложение",
+            "любимый сайт",
+            "любимую игру",
+        ):
+            subject = {
+                "любимую программу": "любимая программа",
+                "любимую игру": "любимая игра",
+            }.get(name, name)
+            for _, fact, *_ in e.db.rows("memory"):
+                if v := re.fullmatch(
+                    "(?:мой |моя |мое )?" + subject + " (.+)", clean(fact)
+                ):
+                    name = clean(v[1])
+                    break
         if name in SITES:
             return go(SITES[name])
         if name in e.db.get("sites", {}):
@@ -174,7 +200,7 @@ def install(e, d=None):
         if name == "браузер":
             for _, fact, *_ in e.db.rows("memory"):
                 if v := re.fullmatch("(?:мой )?любимый браузер (.+)", fact.lower()):
-                    name = v[1]
+                    name = clean(v[1])
                     break
         res = d.app(name)
         if m[1] == "браузер":

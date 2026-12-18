@@ -21,12 +21,12 @@ def install(e):
         if not rows:
             return "Память пуста."
         db.remove("memory", rows[0][0])
-        e.history.clear()
+        e.chat.clear()
         return "Последняя запись удалена."
 
     def clear(m):
         db.remove("memory")
-        e.history.clear()
+        e.chat.clear()
         return "Предпочтения и контекст модели очищены."
 
     def hello(m):
@@ -39,6 +39,13 @@ def install(e):
             "Дружелюбный": f"Привет, {owner}! Чем помочь?",
         }.get(role, random.choice([f"Слушаю, {owner}.", f"Я на связи, {owner}."]))
 
+    e.register(
+        "read_aloud",
+        r"прочитай вслух (.+)",
+        lambda m: m[1],
+        "Прочитай вслух Доброе утро",
+        remote=False,
+    )
     e.register(
         "hello",
         "привет|здравствуй|ты здесь|доброе утро|добрый день|добрый вечер",

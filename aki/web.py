@@ -15,6 +15,29 @@ def fetch(url, params=None):
     return r
 
 
+def city_from_phrase(value, default):
+    words = (value or "").replace("сегодня", " ").replace("завтра", " ").split()
+    if words and words[0] == "в":
+        words = words[1:]
+    raw = " ".join(words)
+    if not raw:
+        return default
+    return {
+        "москве": "Москва",
+        "питере": "Санкт-Петербург",
+        "санкт петербурге": "Санкт-Петербург",
+        "санкт-петербурге": "Санкт-Петербург",
+        "екатеринбурге": "Екатеринбург",
+        "сочи": "Сочи",
+        "казани": "Казань",
+        "новосибирске": "Новосибирск",
+        "краснодаре": "Краснодар",
+        "минске": "Минск",
+        "красноярске": "Красноярск",
+        "астане": "Астана",
+    }.get(raw, raw)
+
+
 def weather(city):
     results = (
         fetch(
@@ -87,8 +110,8 @@ def news():
 def install(e):
     e.register(
         "weather",
-        r"(?:покажи |какая )?(?:погода|прогноз погоды)(?: (?:в )?(.+))?",
-        lambda m: weather(m[1] or e.db.get("city", "Москва")),
+        r"(?:покажи |какая |скажи )?(?:(?:сегодня|завтра) )?(?:погод[ау]|прогноз погоды)(?: (.+))?",
+        lambda m: weather(city_from_phrase(m[1], e.db.get("city", "Москва"))),
         "Погода Москва",
     )
     e.register(

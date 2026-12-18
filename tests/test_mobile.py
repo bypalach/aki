@@ -67,3 +67,30 @@ def test_rate(server):
 
 def test_lan():
     assert not private("0.0.0.0") and not private("8.8.8.8") and private("192.168.0.42")
+
+
+def test_one_use_code_and_expiry(server):
+    m, pin, post = server
+    assert 0 < m.sessions.remaining() <= 180
+    token = post("pair", pin).json()["token"]
+    assert m.sessions.remaining() == 0
+    k = m.sessions.key(token)
+    m.sessions.devices[k] = ("127.0.0.1", 0)
+    assert post("status", token=token).status_code == 401
+    assert not m.sessions.current()
+
+
+def test_revocation_during_voice(server):
+    m, pin, post = server
+    token = post("pair", pin).json()["token"]
+    m.voice_slot.acquire()
+    assert post("voice", b"0" * 9000, token).status_code == 409
+    m.voice_slot.release()
+
+    def decode(_):
+        m.sessions.revoke()
+        return "Поставь таймер на пять минут"
+
+    m.decode = decode
+    assert post("voice", b"0" * 9000, token).status_code == 401
+    assert not m.w.db.rows("alarm")

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import re, threading
 from .storage import SECRET
+from .conversation import Conversation
 
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
 
@@ -35,9 +36,10 @@ class Engine:
         self.confirm = confirm
         self.skills = {}
         self.lock = threading.RLock()
+        self.cancel = threading.Event()
         self.sleeping = False
         self.context = ""
-        self.history = []
+        self.chat = Conversation(db)
         self.stop = lambda: None
         self.mute = lambda: None
         self.ai = None
@@ -89,6 +91,11 @@ class Engine:
             remote=False,
         )
 
+    def capture_screen(self):
+        from PIL import ImageGrab
+
+        return ImageGrab.grab()
+
     def quiet(self, m):
         quiet = m[1] == "не беспокоить"
         self.db.set("quiet", quiet)
@@ -122,6 +129,8 @@ class Engine:
         if SECRET.search(s):
             return "Не обрабатываю возможные секреты."
         with self.lock:
+            if depth == 0:
+                self.cancel.clear()
             s = activate(s, True)
             if self.sleeping and clean(s) not in ("проснись", "пробудись"):
                 return ""
@@ -143,6 +152,8 @@ class Engine:
                 if not first or first.name in (
                     "note",
                     "task",
+                    "appointment",
+                    "read_aloud",
                     "dictate",
                     "clipwrite",
                     "remember",
@@ -154,9 +165,14 @@ class Engine:
                     parts = [s]
             if len(parts) > 10:
                 return "Слишком много действий."
-            return "\n".join(
-                filter(None, (self.single(p, source, depth) for p in parts))
-            )
+            replies = []
+            for part in parts:
+                if self.cancel.is_set():
+                    if not replies or replies[-1] != "Отменено.":
+                        replies.append("Отменено.")
+                    break
+                replies.append(self.single(part, source, depth))
+            return "\n".join(filter(None, replies))
 
     def single(self, s, source, depth):
         sk, m = self.match(s)
@@ -194,10 +210,19 @@ class Engine:
                 sk.level, detail
             ):
                 return "Отменено."
+            if self.cancel.is_set():
+                return "Отменено."
             if target:
                 focus(target)
             self.state("Выполнение")
-            if name in ("dictate", "clipwrite", "remember", "note", "task"):
+            if name in (
+                "dictate",
+                "clipwrite",
+                "remember",
+                "note",
+                "task",
+                "read_aloud",
+            ):
                 # Retain the original spelling and punctuation for user-authored content.
                 original = " ".join(s.split())
                 pos = original.lower().replace("ё", "е").find(m[0])
@@ -212,6 +237,9 @@ class Engine:
                 else "готово"
             )
             return result
+        except InterruptedError:
+            status = "отменено"
+            return "Отменено."
         except Exception as e:
             status = type(e).__name__
             return "Не удалось выполнить. " + (

@@ -116,6 +116,7 @@ def install(e):
 
         for i, name, _, channels in devices():
             if i == int(m[1]) and channels:
+                e.db.set("output_name", name)
                 e.db.set("output", i)
                 return "Вывод Silero • " + name
         raise ValueError("Устройство недоступно.")

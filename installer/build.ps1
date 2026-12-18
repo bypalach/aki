@@ -42,4 +42,5 @@ if (-not $ISCC) { throw 'Specify -ISCC path to Inno Setup 7 or use -UsePortableI
 Invoke-Checked $ISCC @("installer\installer.iss")
 $Hash = Get-FileHash -Algorithm SHA256 -LiteralPath "dist\AKI-Setup.exe"
 "$($Hash.Hash.ToLower())  AKI-Setup.exe" | Set-Content -Encoding ascii dist\AKI-Setup.exe.sha256
+Invoke-Checked $Py @("installer/package.py")
 Write-Host "Ready in $Root\dist"

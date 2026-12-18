@@ -25,13 +25,53 @@ def target(root, name):
     return p
 
 
+def import_document(root, source):
+    """Copy a file chosen in the local picker. Never overwrite or launch it."""
+    from pathlib import Path
+    from .core import clean
+
+    src = Path(source)
+    if src.is_symlink() or not src.is_file() or src.suffix.lower() not in ALLOWED:
+        raise ValueError("Выберите обычный документ поддерживаемого типа.")
+    if src.stat().st_size > 256 * 1024**2:
+        raise ValueError("Размер файла превышает 256 МБ.")
+    dest = target(root, clean(src.name))
+    if dest.exists():
+        raise ValueError("Это имя уже занято. Исходный файл оставлен без изменений.")
+    created = False
+    try:
+        with src.open("rb") as read, dest.open("xb") as write:
+            created = True
+            shutil.copyfileobj(read, write, 256 * 1024)
+    except Exception:
+        if created:
+            dest.unlink(missing_ok=True)
+        raise
+    return dest.name
+
+
+def spoken_name(name):
+    for suffix, words in (
+        ("txt", "тэ икс тэ"),
+        ("txt", "текст"),
+        ("md", "эм дэ"),
+        ("pdf", "пэ дэ эф"),
+        ("jpg", "джипег"),
+        ("png", "пэ эн гэ"),
+        ("wav", "вав"),
+    ):
+        if name.endswith(" точка " + words):
+            return name.removesuffix(" точка " + words) + "." + suffix
+    return name
+
+
 def install(e):
     root = e.db.root / "Documents"
     root.mkdir(exist_ok=True)
     r = e.register
 
     def path(name):
-        return target(root, name)
+        return target(root, spoken_name(name))
 
     def create(m):
         if m[1] == "папку":
@@ -91,10 +131,9 @@ def install(e):
         return "Файл в корзине."
 
     def shot(m):
-        from PIL import ImageGrab
-
         p = root / f"экран-{time.time_ns()}.png"
-        ImageGrab.grab().save(p)
+        with e.capture_screen() as frame:
+            frame.save(p)
         return "Сохранено • " + p.name
 
     r(

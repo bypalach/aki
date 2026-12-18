@@ -1,0 +1,118 @@
+"""Create a complete portable package and a source-only archive. Never publish."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md")
+SOURCE = (
+    ".github/workflows/windows.yml",
+    ".gitignore",
+    "pyproject.toml",
+    "requirements-win311.txt",
+    "main.py",
+    "aki/*.py",
+    "aki/phone.html",
+    "tests/*.py",
+    "checks/*.py",
+    "installer/*.py",
+    "installer/*.ps1",
+    "installer/*.iss",
+    "installer/aki.ico",
+    "licenses/*",
+)
+
+
+def documents():
+    return (*DOCS, "docs/*.md", "docs/*.png", "examples/*.json")
+
+
+def items(root, patterns):
+    for pattern in patterns:
+        for p in sorted(root.glob(pattern)):
+            if p.is_file():
+                if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"Link not allowed in package: {p.name}")
+                yield p, p.relative_to(root).as_posix()
+
+
+def archive(path, entries):
+    temp = path.with_suffix(".zip.part")
+    names = set()
+    try:
+        with zipfile.ZipFile(
+            temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as z:
+            for file, name in entries:
+                # certifi's public CA bundle is required for HTTPS model downloads.
+                if name.lower() in names or (
+                    name != "_internal/certifi/cacert.pem"
+                    and file.suffix.lower()
+                    in (
+                        ".gguf",
+                        ".pt",
+                        ".pem",
+                        ".db",
+                        ".dpapi",
+                        ".wav",
+                        ".part",
+                    )
+                ):
+                    raise ValueError(f"Unexpected archive entry {name}")
+                names.add(name.lower())
+                z.write(file, "AKI/" + name)
+        with zipfile.ZipFile(temp) as z:
+            error = z.testzip()
+            if error or not z.namelist():
+                raise ValueError(f"ZIP integrity check failed on {error}")
+        temp.replace(path)
+        print(
+            "Verified",
+            path.name,
+            len(names),
+            "files",
+            path.stat().st_size,
+            "bytes",
+            flush=True,
+        )
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def write_hashes(path, files):
+    lines = []
+    for file in sorted(files):
+        with file.open("rb") as f:
+            checksum = hashlib.file_digest(f, "sha256").hexdigest()
+        lines.append(f"{checksum}  {file.name}\n")
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def build(dest, source_only=False):
+    dest.mkdir(parents=True, exist_ok=True)
+    docs = list(items(ROOT, documents()))
+    source = dest / "AKI-source.zip"
+    archive(source, [*docs, *items(ROOT, SOURCE)])
+    if source_only:
+        return
+    installation = DIST / "AKI"
+    for rel in ("AKI.exe", "_internal/aki/phone.html", "licenses/NOTICE.txt"):
+        if not (installation / rel).is_file():
+            raise FileNotFoundError(rel)
+    setup = DIST / "AKI-Setup.exe"
+    if not setup.is_file():
+        raise FileNotFoundError(setup.name)
+    portable = dest / "AKI-portable-x64.zip"
+    archive(portable, [*docs, *items(installation, ("**/*",))])
+    write_hashes(dest / "SHA256SUMS.txt", [setup, portable, source])
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--output", type=Path, default=DIST)
+    p.add_argument("--source-only", action="store_true")
+    options = p.parse_args()
+    build(options.output, options.source_only)

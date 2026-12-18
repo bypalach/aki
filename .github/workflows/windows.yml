@@ -25,7 +25,9 @@ jobs:
         with:
           name: AKI-Windows-x64
           path: |
-            dist/AKI/
+            dist/AKI-portable-x64.zip
+            dist/AKI-source.zip
+            dist/SHA256SUMS.txt
             dist/AKI-Setup.exe
             dist/AKI-Setup.exe.sha256
             dist/diagnostics.*

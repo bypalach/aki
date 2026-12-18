@@ -137,8 +137,11 @@ class Scenarios:
             return "Условие не выполнено."
         results = []
         for step in d["steps"]:
+            if self.e.cancel.is_set():
+                return "\n".join(results + ["Отменено."])
             if step.startswith("ждать "):
-                time.sleep(int(step[6:]))
+                if self.e.cancel.wait(int(step[6:])):
+                    return "\n".join(results + ["Отменено."])
             else:
                 results.append(self.e.single(step, source, depth + 1))
         if d["reply"] and all(

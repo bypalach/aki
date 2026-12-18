@@ -96,13 +96,23 @@ class Core(QWidget):
         self.anim = True
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update)
-        self.timer.start(33)
-        self.setMinimumSize(110, 110) if mini else self.setMinimumSize(280, 260)
+        self.timer.setInterval(33)
+        self.mic = "off"
+        self.setMinimumSize(110, 110) if mini else self.setMinimumSize(155, 68)
         rng = random.Random(32)
         self.points = [
             (rng.random() * 2 * pi, rng.uniform(74, 166), rng.random())
             for _ in range(185)
         ]
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.anim:
+            self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -208,6 +218,19 @@ class Core(QWidget):
         p.setFont(font)
         pen("#f8e8ec", 1)
         p.drawText(QRectF(-75, -36, 150, 72), Qt.AlignCenter, "A K I")
+        if self.mini:
+            font.setPixelSize(14)
+            p.setFont(font)
+            pen("#ff7488" if self.mic != "off" else "#aaa8b1", 1)
+            p.drawText(
+                QRectF(-78, 22, 156, 23),
+                Qt.AlignCenter,
+                "МИКР. ВЫКЛ"
+                if self.mic == "off"
+                else "ЗАПИСЬ"
+                if self.mic == "record"
+                else "МИКР. ВКЛ",
+            )
         p.end()
 
 

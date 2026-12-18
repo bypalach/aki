@@ -1,5 +1,6 @@
 """Compare the project's modules inside the frozen PYZ with the current sources."""
 
+import marshal
 from pathlib import Path
 from types import CodeType
 from PyInstaller.archive.readers import CArchiveReader
@@ -20,6 +21,15 @@ def verify_package(root):
     arc = CArchiveReader(str(root / "dist/AKI/AKI.exe"))
     pyz = arc.open_embedded_archive("PYZ.pyz")
     bad = []
+    entrypoint = root / "main.py"
+    if stable(marshal.loads(arc.extract("main"))) != stable(
+        compile(entrypoint.read_bytes(), str(entrypoint), "exec")
+    ):
+        bad.append("main")
+    if (root / "aki" / "phone.html").read_bytes() != (
+        root / "dist/AKI/_internal/aki/phone.html"
+    ).read_bytes():
+        bad.append("phone.html")
     for p in sorted((root / "aki").glob("*.py")):
         name = "aki" if p.stem == "__init__" else "aki." + p.stem
         if stable(pyz.extract(name)) != stable(compile(p.read_bytes(), str(p), "exec")):

@@ -111,3 +111,38 @@ def test_echo_blocked(tmp_path, monkeypatch):
     v.rec.decode = lambda _: {"text": "аки открой браузер"}
     v.listen("continuous")
     assert not seen
+
+
+def test_changed_device_does_not_capture(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import sys
+
+    db = Store(tmp_path)
+    db.set("input", 2)
+    db.set("input_name", "Микрофон гарнитуры")
+    sd = Mock()
+    sd.query_devices.return_value = {
+        "name": "Постороннее устройство",
+        "default_samplerate": 16000,
+    }
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    monkeypatch.setattr("aki.voice.vad", lambda *_: Mock())
+    events = []
+    v = Voice(db, lambda *x: events.append(x), None, None)
+    v.listen("continuous")
+    assert not sd.InputStream.called
+    assert "Устройство изменилось" in events[0][1]
+
+
+def test_hard_mute_blocks_record(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import sys
+
+    db = Store(tmp_path)
+    db.set("hard_mute", True)
+    sd = Mock()
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    v = Voice(db, lambda *_: None, None, None)
+    with pytest.raises(ValueError, match="отключён"):
+        v.record(5)
+    assert not sd.InputStream.called and not list(tmp_path.rglob("*.wav"))
