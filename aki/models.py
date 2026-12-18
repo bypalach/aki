@@ -25,10 +25,10 @@ CAT = {
         BASE + "small-ru-0.22.zip",
     ),
     "Диктор": Model(
-        "vosk-model-spk-0.4",
-        13869103,
-        "a74d8f51144484813e16af689bb0f916b7a111e2347f467c4933c1166097b5a7",
-        BASE + "spk-0.4.zip",
+        "wespeaker_en_voxceleb_resnet34.onnx",
+        26534404,
+        "6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8",
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
     ),
     "Silero VAD": Model(
         "vad.onnx",
@@ -43,6 +43,12 @@ CAT = {
         "896ab96347d5bd781ab97959d4fd6885620e5aab52405d3445626eb7c1414b00",
         "https://models.silero.ai/models/tts/ru/v4_ru.pt",
         "CC BY-NC-SA 4.0",
+    ),
+    "Диктор Vosk": Model(
+        "vosk-model-spk-0.4",
+        13869103,
+        "a74d8f51144484813e16af689bb0f916b7a111e2347f467c4933c1166097b5a7",
+        BASE + "spk-0.4.zip",
     ),
 }
 CAT["Qwen3 1.7B"] = Model(

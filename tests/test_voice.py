@@ -211,3 +211,188 @@ def test_profile_retry_retains_two_samples_and_prior_profile(tmp_path, monkeypat
     assert profile.enroll(pcm, r) == 3 and not profile.samples
     assert profile.path.read_bytes() == b"protected"
     db.close()
+
+
+def test_enrollment_upgrades_only_after_three_verified_samples(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    db = Store(tmp_path)
+    v = Voice(db, None, None, None)
+    p = v.profile
+    fake = SimpleNamespace(
+        CryptProtectData=lambda b, *_: b"owned:" + b,
+        CryptUnprotectData=lambda b, *_: ("AKI", b.removeprefix(b"owned:")),
+    )
+    monkeypatch.setitem(sys.modules, "win32crypt", fake)
+    pcm = np.full(69000, 0.09, dtype="f")
+    old = dict(spk=np.ones(128), spk_frames=345)
+    new = dict(spk=np.ones(256), spk_frames=345)
+    for n in range(1, 4):
+        assert p.enroll(pcm, old) == n
+    assert Profile(db).legacy()
+    previous = p.path.read_bytes()
+    v.rec.decode = lambda x, **kw: old if kw.get("legacy") else new
+    assert v.recognize(pcm) is old
+    for n in (1, 2):
+        assert p.enroll(pcm, v.recognize(pcm, "enroll")) == n
+        assert p.path.read_bytes() == previous and v.recognize(pcm, "probe") is old
+    with pytest.raises(ValueError, match="модель"):
+        p.enroll(pcm, old)
+    assert p.enroll(pcm, new) == 3
+    assert p.load().size == 256 and not p.legacy() and v.recognize(pcm) is new
+    with pytest.raises(ValueError, match="изменился"):
+        p.verify_speaker(old, lambda *_: None)
+    assert not list(tmp_path.rglob("*.wav"))
+    db.close()
+
+
+def test_speaker_threshold_and_dimension(tmp_path):
+    db = Store(tmp_path)
+    p = Profile(db)
+    vectors = np.eye(256, dtype="f")
+    p.load = lambda: vectors[0]
+    result = dict(spk_frames=150, spk=0.6 * vectors[0] + 0.8 * vectors[1])
+    scores = []
+    with pytest.raises(ValueError, match="подтверждён"):
+        p.verify_speaker(result, scores.append)
+    assert scores == [60]
+    db.set("threshold", 55)
+    p.verify_speaker(result, scores.append)
+    for invalid in (
+        np.ones(512),
+        np.ones((128, 1)),
+        np.full(256, np.nan),
+        np.zeros(128),
+    ):
+        with pytest.raises(ValueError):
+            unit(invalid)
+    db.close()
+
+
+def test_we_speaker_checks_file_before_native_code(tmp_path, monkeypatch):
+    import sys
+    from unittest.mock import Mock
+    from aki.voice import Recognizer
+    from aki.models import CAT
+
+    rec = Recognizer(tmp_path)
+    so = Mock()
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", so)
+    pcm = np.zeros(65000, dtype="f")
+    data = {"result": [dict(start=0.3, end=0.6)]}
+    rec.embed(pcm, data)
+    assert not so.mock_calls and "spk" not in data
+    data["result"][0]["end"] = 2.3
+    model = CAT["Диктор"]
+    # Use a wrong digest despite the exact expected size.
+    with (tmp_path / model.file).open("wb") as f:
+        f.truncate(model.size)
+    with pytest.raises(ValueError, match="Диктор"):
+        rec.embed(pcm, data)
+    assert not so.mock_calls and rec.extractor is None
+    calls = []
+    monkeypatch.setattr(
+        "aki.voice.valid", lambda root, key, full: calls.append((key, full)) or True
+    )
+    extractor = so.SpeakerEmbeddingExtractor.return_value
+    extractor.dim = 128
+    with pytest.raises(ValueError, match="размерность"):
+        rec.embed(pcm, data)
+    assert rec.extractor is None
+    extractor.dim = 256
+    extractor.compute.return_value = np.ones(256)
+    rec.embed(pcm, data)
+    rec.embed(pcm, data)
+    assert calls == [("Диктор", True), ("Диктор", True)]
+    assert data["spk_frames"] == 200 and len(data["spk"]) == 256
+    assert extractor.create_stream.call_count == 2
+
+
+def test_probe_background_noise_is_diagnostic_only(tmp_path):
+    from aki.profile import broadband_noise
+
+    rng = np.random.default_rng(227)
+    signal = (0.15 * np.sin(2 * np.pi * 310 * np.arange(32000) / 16000)).astype("f")
+    profile = Profile(Store(tmp_path))
+    clean = signal.copy()
+    clean[:1000] = rng.normal(0.0, 0.05, 1000)
+    assert not broadband_noise(clean)
+    assert not broadband_noise(np.zeros(100))
+    noisy = signal + rng.normal(0, 0.02, len(signal))
+    assert broadband_noise(noisy)
+    profile.load = lambda: unit(np.ones(256))
+    r = dict(
+        text="аки время", spk=np.ones(256), spk_frames=180, result=[dict(conf=0.99)]
+    )
+    assert "постоянный шум" in profile.probe(noisy, r)
+    assert "постоянный шум" not in profile.probe(clean, r)
+    assert profile.authorize(r) == "время"
+    with pytest.raises(ValueError):
+        profile.enroll(np.full(70000, np.nan), r)
+    assert not profile.samples
+    profile.db.close()
+
+
+def test_dual_profile_selects_exactly_one_reference(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from aki.profile import DUAL_HEADER
+
+    fake = SimpleNamespace(
+        CryptProtectData=lambda b, *_: b"key" + b,
+        CryptUnprotectData=lambda b, *_: ("AKI", b[3:]),
+    )
+    monkeypatch.setitem(sys.modules, "win32crypt", fake)
+    p = Profile(Store(tmp_path))
+    a, b = np.eye(256, dtype="f")[:2]
+    x = np.full(70000, 0.08, dtype="f")
+    r = dict(spk=a, spk_noise=b, spk_frames=250)
+    assert p.enroll(x, r) == 1
+    with pytest.raises(ValueError, match="отличается"):
+        p.enroll(x, r | dict(spk=0.6 * a + 0.8 * b))
+    assert len(p.samples) == 1 and not p.path.exists()
+    assert p.enroll(x, r) == 2 and p.enroll(x, r) == 3
+    data = p.path.read_bytes()
+    assert data.startswith(b"key" + DUAL_HEADER)
+    np.testing.assert_allclose(p.load(), a)
+    np.testing.assert_allclose(p.load(noisy=True), unit(a + b), atol=1e-6)
+    p.db.set("threshold", 80)
+    levels = []
+    p.verify_speaker(r, levels.append)
+    with pytest.raises(ValueError, match="подтверждён"):
+        p.verify_speaker(r | dict(broadband=True), levels.append)
+    assert levels == [100, 70]
+    p.verify_speaker(r | dict(broadband=True, spk=a + b), levels.append)
+    with pytest.raises(ValueError, match="подтверждён"):
+        p.verify_speaker(r | dict(spk=a + b), levels.append)
+    assert levels == [100, 70, 100, 70]
+    assert p.enroll(x, r) == 1
+    p.discard_samples()
+    assert not p.samples and p.path.read_bytes() == data
+    for bad in (data[:-1], data + b"!", b"x" * 18000):
+        p.path.write_bytes(bad)
+        with pytest.raises(ValueError, match="профиль"):
+            p.load()
+    p.reset()
+    assert not p.path.exists()
+    p.db.close()
+
+
+def test_no_round_up_at_speaker_threshold(tmp_path):
+    from aki.profile import DEFAULT_THRESHOLD
+
+    p = Profile(Store(tmp_path))
+    a, b = np.eye(256, dtype="f")[:2]
+    p.load = lambda: a
+    score = DEFAULT_THRESHOLD / 100 - 0.001
+    candidate = score * a + (1 - score**2) ** 0.5 * b
+    levels = []
+    with pytest.raises(ValueError, match="подтверждён"):
+        p.verify_speaker(dict(spk=candidate, spk_frames=450), levels.append)
+    assert levels == [DEFAULT_THRESHOLD - 1]
+    for invalid in (0, 1, 99, True, None, 50.5):
+        p.db.set("threshold", invalid)
+        with pytest.raises(ValueError, match="порог"):
+            p.verify_speaker(dict(spk=a, spk_frames=450), levels.append)
+    p.db.close()

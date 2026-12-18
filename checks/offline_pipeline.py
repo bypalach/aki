@@ -81,7 +81,7 @@ def check(archive=None, llm=None, *, import_gguf=None, temp_dir=None):
                 decoded = voice.rec.decode(
                     np.asarray(detector.front.samples, dtype="f").copy()
                 )
-                assert "ютуб" in decoded["text"] and len(decoded["spk"]) == 128
+                assert "ютуб" in decoded["text"] and len(decoded["spk"]) == 256
                 print(
                     "PASS verified speech ZIP / synthetic audio / VAD / ASR / embedding",
                     flush=True,
@@ -129,7 +129,7 @@ def check(archive=None, llm=None, *, import_gguf=None, temp_dir=None):
             print("PASS no Python DNS, connect or sendto attempts")
         finally:
             w.engine.ai.unload()
-            w.voice.rec.model = w.voice.rec.spk = None
+            w.voice.rec.model = w.voice.rec.spk = w.voice.rec.extractor = None
             w.close()
             app.processEvents()
 

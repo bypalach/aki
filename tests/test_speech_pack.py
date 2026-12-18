@@ -174,3 +174,12 @@ def test_checked_torch_stream(tmp_path, monkeypatch):
         torch.package.PackageImporter.side_effect = load
         assert v.render("Привет").size == 80 and v.render("Мир").size == 80
         torch.package.PackageImporter.assert_called_once()
+
+
+def test_explain_old_pack_without_installation(tmp_path):
+    old = tmp_path / "old.zip"
+    with zipfile.ZipFile(old, "w") as z:
+        z.writestr("models/vosk-model-spk-0.4/final.raw", "legacy")
+    with pytest.raises(ValueError, match="WeSpeaker"):
+        install_pack(tmp_path / "models", old)
+    assert not (tmp_path / "models" / CAT["Диктор"].file).exists()

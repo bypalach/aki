@@ -434,6 +434,7 @@ def test_stop_probe_and_preserve_draft(qtbot, tmp_path, monkeypatch):
     w.busy = False
     monkeypatch.setattr("aki.ui.valid", lambda *_: True)
     w.profile.path.touch()
+    monkeypatch.setattr(w.profile, "legacy", lambda: False)
     w.voice.start = Mock()
     w.probe_button.click()
     w.event_received("mic", "probe")
@@ -457,3 +458,47 @@ def test_stop_cancels_local_command_queued_behind_phone(qtbot, tmp_path):
     w.submit("посчитай 3*7")
     qtbot.waitUntil(lambda: not w.busy)
     assert w.reply.text() == "21"
+
+
+def test_unreadable_voice_profile_blocks_capture_but_can_be_replaced(
+    qtbot, tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+    from aki.profile import Profile
+
+    db = Store(tmp_path)
+    Profile(db).path.write_bytes(b"damaged")
+    w = Window(db, boot=False)
+    qtbot.addWidget(w)
+    assert "Запишите образцы заново" in w.sample_info.text()
+    monkeypatch.setattr("aki.ui.valid", lambda *_: True)
+    w.voice.start = Mock()
+    w.error = Mock()
+    for mode in ("probe", "continuous", "once"):
+        w.toggle_mic(mode)
+        w.voice.start.assert_not_called()
+        assert "профиль" in w.error.call_args.args[0]
+    w.toggle_mic("enroll")
+    w.voice.start.assert_called_once_with("enroll")
+    assert w.profile.path.read_bytes() == b"damaged"
+
+
+def test_discard_voice_samples_keeps_existing_profile(qtbot, tmp_path):
+    import numpy as np
+
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    w.profile.path.write_bytes(b"previous")
+    x = np.full(68000, 0.15, dtype="f")
+    r = dict(spk=np.ones(256), spk_frames=319)
+    for n in [1, 2]:
+        assert w.profile.enroll(x, r) == n
+        w.event_received("enroll", n)
+    w.event_received("mic", "enroll")
+    assert not w.discard_button.isEnabled() and not w.remove_profile_button.isEnabled()
+    w.event_received("mic", "off")
+    assert not w.discard_button.isHidden()
+    w.discard_button.click()
+    assert w.discard_button.isHidden() and not w.profile.samples
+    assert "не изменён" in w.sample_info.text()
+    assert w.profile.path.read_bytes() == b"previous"

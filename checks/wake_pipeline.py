@@ -9,7 +9,7 @@ import numpy as np
 
 from aki.assistant import create
 from aki.core import activate
-from aki.profile import Profile, unit
+from aki.profile import Profile, references, sample_vectors
 from aki.storage import Store
 from aki.voice import Voice, resample, vad
 
@@ -66,7 +66,7 @@ def evaluate(models, voices):
         voice = Voice(db, None, None, None)
         voice.root = voice.rec.root = models
 
-        def say(text):
+        def say(text, *, enrollment=False):
             audio = resample(voice.render(text), 24000)
             detector = vad(models)
             for i in range(0, len(audio), 512):
@@ -75,18 +75,19 @@ def evaluate(models, voices):
             if detector.empty():
                 return {}
             return voice.rec.decode(
-                np.asarray(detector.front.samples, dtype="f").copy()
+                np.asarray(detector.front.samples, dtype="f").copy(),
+                enrollment=enrollment,
             )
 
         results = []
         for speaker in voices:
             db.set("speaker", speaker)
-            refs = [unit(say(text)["spk"]) for text in ENROLLMENT]
+            refs = [sample_vectors(say(text, enrollment=True)) for text in ENROLLMENT]
             # In-memory reference to make the measurement portable. The separate
             # voice_pipeline integration test exercises the complete Windows enrollment.
             profile = Profile(db)
-            reference = unit(np.mean(refs, axis=0))
-            profile.load = lambda: reference
+            pair = references(refs)
+            profile.load = lambda noisy=False: pair[int(noisy)]
             for group, positive, phrase, expected in samples():
                 result = say(phrase)
                 wake = bool(activate(result.get("text", "")))

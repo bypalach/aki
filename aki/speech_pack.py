@@ -41,6 +41,10 @@ def _stage(source, stage, progress):
         raise ValueError("Недостаточно места для голосового набора.")
     with zipfile.ZipFile(source) as z:
         names = z.namelist()
+        if any(name.startswith("models/vosk-model-spk-0.4/") for name in names):
+            raise ValueError(
+                "Это набор для старой версии AKI. Выберите AKI-voice-ru.zip с WeSpeaker."
+            )
         if (
             len(set(names)) != len(names)
             or not set(expected).issubset(names)

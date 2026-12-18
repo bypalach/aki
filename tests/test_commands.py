@@ -148,3 +148,11 @@ def test_asr_app_inflection(e, name):
     assert e.desktop.calls in [
         [("app", x)] for x in ["калькулятор", "блокнот", "браузер"]
     ]
+
+
+def test_vosk_case_ending_for_computer_status(tmp_path):
+    store = Store(tmp_path)
+    engine = Engine(store)
+    install(engine, Safe())
+    assert engine.match("Состоянии компьютера")[0].name == "status"
+    store.close()

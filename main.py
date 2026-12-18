@@ -108,13 +108,19 @@ def smoke(app, output, models=None):
         if os.name == "nt":
             import win32crypt, win32gui, pycaw.pycaw, win32com.client  # noqa: F401
 
-            for _ in range(3):
-                w.profile.enroll(
-                    np.ones(74000, dtype="f") * 0.1,
-                    dict(spk_frames=350, spk=np.ones(128)),
-                )
-            if not np.allclose(w.profile.load(), unit(np.ones(128))):
-                raise RuntimeError("DPAPI round trip")
+            for dim in (128, 256):
+                for n in range(3):
+                    w.profile.enroll(
+                        np.ones(74000, dtype="f") * 0.1,
+                        dict(spk_frames=350, spk=np.ones(dim)),
+                    )
+                    if dim == 256 and n < 2 and not w.profile.legacy():
+                        raise RuntimeError("Interrupted voice upgrade")
+                if not np.allclose(w.profile.load(), unit(np.ones(dim))):
+                    raise RuntimeError("DPAPI round trip")
+                if w.profile.legacy() != (dim == 128):
+                    raise RuntimeError("Incorrect speaker backend")
+            log("OK voice profile upgrade / DPAPI 128 to 256")
             w.profile.reset()
             from aki.conversation import Conversation
 
@@ -262,9 +268,9 @@ def smoke(app, output, models=None):
             if detector.empty():
                 raise RuntimeError("Silero VAD")
             result = w.voice.rec.decode(audio)
-            if not result.get("text") or len(result.get("spk", [])) != 128:
+            if not result.get("text") or len(result.get("spk", [])) != 256:
                 raise RuntimeError("ASR")
-            log("OK Silero / VAD / ASR / speaker • " + result["text"])
+            log("OK Silero / VAD / ASR / speaker • WeSpeaker 256 • " + result["text"])
         w.hide()
         w.floating.close()
     log("PASS")

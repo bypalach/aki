@@ -12,6 +12,8 @@ import numpy as np
 
 from aki.assistant import create
 from aki.profile import Profile
+from aki.models import valid
+from checks.wake_pipeline import ENROLLMENT
 from aki.storage import Store
 from aki.voice import Voice, resample, vad
 
@@ -69,7 +71,7 @@ def check(models, phone=False):
         voice = Voice(db, lambda *_: None, lambda _: None, lambda *_: None)
         voice.root = voice.rec.root = models
 
-        def say(text, person="aidar"):
+        def say(text, person="aidar", *, legacy=False):
             db.set("speaker", person)
             samples = resample(voice.render(text), 24000)
             detector = vad(models)
@@ -78,19 +80,33 @@ def check(models, phone=False):
             detector.flush()
             assert not detector.empty()
             audio = np.asarray(detector.front.samples, dtype="f").copy()
-            result = voice.rec.decode(audio)
+            result = (
+                voice.rec.decode(audio, legacy=True)
+                if legacy
+                else voice.recognize(audio, "enroll" if text in ENROLLMENT else "once")
+            )
             print(person, result.get("text"), result.get("spk_frames"), flush=True)
             return audio, result
 
-        for n, phrase in enumerate(
-            [
-                "Подскажи пожалуйста, сколько сейчас времени и какая сегодня погода.",
-                "Сегодня я настраиваю персональный голосовой помощник на своём компьютере.",
-                "Расскажи мне пожалуйста, какие задачи мне нужно выполнить сегодня утром.",
-            ],
-            1,
-        ):
+        upgrade = valid(models, "Диктор Vosk", full=True)
+        if upgrade:
+            for n, phrase in enumerate(ENROLLMENT, 1):
+                assert profile.enroll(*say(phrase, legacy=True)) == n
+            assert profile.legacy()
+            owner_wave, _ = say("Аки, открой ютуб", legacy=True)
+            assert len(voice.recognize(owner_wave)["spk"]) == 128
+            previous = profile.path.read_bytes()
+        for n, phrase in enumerate(ENROLLMENT, 1):
             assert profile.enroll(*say(phrase)) == n
+            if upgrade and n < 3:
+                assert profile.path.read_bytes() == previous
+        assert not profile.legacy() and profile.load().size == 256
+        assert not np.allclose(profile.load(), profile.load(noisy=True))
+        print("PASS two distinct protected reference vectors")
+        if upgrade:
+            print(
+                "PASS Vosk legacy DPAPI profile retained until third WeSpeaker enrollment"
+            )
         assert profile.path.exists()
         assert not list(Path(folder).glob("*.wav"))
         profile = Profile(db)

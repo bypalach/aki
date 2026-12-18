@@ -353,7 +353,7 @@ class Mobile:
     def decode(self, data):
         x = np.frombuffer(data, dtype="<i2").astype("f") / 32768
         return self.w.profile.authorize(
-            self.w.voice.rec.decode(x), True, self.w.engine.sleeping
+            self.w.voice.recognize(x), True, self.w.engine.sleeping
         )
 
     def start(self, ip, port=8743):

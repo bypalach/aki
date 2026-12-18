@@ -7,7 +7,7 @@
 | main.py | Точка входа, блокировка второго экземпляра, самопроверка |
 | aki/assistant.py, core.py | Сборка реестра, активация, сопоставление, проверка источника и подтверждения |
 | storage.py, memory.py, conversation.py | SQLite с WAL, настройки, журнал, явная память и защищённый контекст |
-| voice.py, profile.py, russian.py | Поток PCM, Silero VAD через Sherpa-ONNX, Vosk, проверка диктора, нормализация чисел и синтез |
+| voice.py, profile.py, russian.py | Поток PCM, Silero VAD через Sherpa-ONNX, Vosk, WeSpeaker для проверки диктора, нормализация чисел и синтез |
 | intelligence.py, vision.py, models.py, speech_pack.py | Ленивый llama.cpp, структурированные предложения, анализ изображений, каталог файлов и SHA-256 |
 | basic.py, windows.py, media.py, control.py, files.py | Быстрые навыки, системные адаптеры, ограниченные операции с документами |
 | documents.py | Чтение TXT, MD и CSV. Ограничение времени и памяти дочернего процесса для PDF и DOCX |
@@ -115,7 +115,8 @@ if ($Run.ExitCode -ne 0) { throw "AKI self-test failed" }
 
 | Источник | Назначение и условия |
 |---|---|
-| [Vosk](https://alphacephei.com/vosk/models), [пример диктора](https://github.com/alphacep/vosk-api/blob/master/python/example/test_speaker.py) | small-ru-0.22 и spk-0.4 под Apache-2.0. Один речевой декодер выдаёт слова с уверенностью и x-вектор. Короткие реплики менее надёжны |
+| [Vosk](https://alphacephei.com/vosk/models), [пример диктора](https://github.com/alphacep/vosk-api/blob/master/python/example/test_speaker.py) | small-ru-0.22 и spk-0.4 под Apache-2.0. Vosk выдаёт слова с уверенностью. Его x-вектор используется при чтении профилей до 0.1.3 |
+| [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [пример API](https://github.com/k2-fsa/sherpa-onnx/blob/master/python-api-examples/speaker-identification.py) | [ResNet34 VoxCeleb](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/tree/ff1ac5bca8ef11e90662b879aa923979e0bd277b), Apache-2.0. Применяется только для извлечения векторов диктора через Sherpa-ONNX на CPU. Хеш ONNX закреплён в aki/models.py |
 | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Silero VAD](https://github.com/snakers4/silero-vad) | Запуск ONNX VAD на CPU с частотой 16 кГц, веса MIT |
 | [Silero Models](https://github.com/snakers4/silero-models) | v4_ru, русский, 24 кГц. В описании указана CC BY-NC, [полный текст лицензии](https://github.com/snakers4/silero-models/blob/master/LICENSE) содержит условие ShareAlike. Учтена CC BY-NC-SA 4.0. Только некоммерческое применение |
 | [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF), [4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF), [8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) | Мультиязычные GGUF под Apache-2.0. На всех трёх размерах проверены русский запрос на перевод и разбор действия. Возможны фактические ошибки |
@@ -164,3 +165,21 @@ python -m checks.portaudio_loop /путь/к/моделям
 Параметр --check-panel запускает сопряжение только через 127.0.0.1. В одноразовом профиле создаётся тестовый сценарий. Диагностика отправляет отмену, сверяет список таймеров и проверяет отказ после отзыва сеанса.
 
 Скрипт installer/package.py формирует AKI-Check.ps1 по исходным файлам этой сборки. В installer/verify-files.ps1 находится шаблон. Контрольные суммы встроены в однострочные записи внутри блока PowerShell без интерполяции. Проверяйте сам скрипт через независимую доверенную копию контрольных сумм. Скрипт не является цифровой подписью.
+
+
+## Проверки версии 0.1.3
+
+Проверка диктора через Sherpa-ONNX использует один CPU-поток. На вход подаётся моносигнал 16 кГц float32. Прежде чем библиотека получит путь к модели, AKI сверяет размер и SHA-256. Для проверки доступности вектора используются окончание ввода и is_ready. Обращения с суммарной длительностью распознанных слов меньше 650 мс отклоняются. До загрузки модели не используются ни камера, ни пробный захват микрофона.
+
+Для нового профиля требуются три образца. Попарное косинусное сходство исходных эталонов должно быть не ниже 0,65. Проверка уровня, перегрузки, длительности и сходства выполняется до замены файла. Второй вектор строится с помощью копии сигнала с добавленным белым шумом при отношении сигнал/шум 15 дБ. Сохраняются только векторы. Проверка постоянного шума использует нижний квантиль энергии в диапазоне 5–7,8 кГц. Это эвристика. Она не заменяет измерение шумов микрофона и не распознаёт воспроизведение записи.
+
+~~~powershell
+$Models = Join-Path $env:LOCALAPPDATA 'AKI\models'
+.\.venv\Scripts\python.exe -m checks.voice_pipeline $Models --phone
+.\.venv\Scripts\python.exe -m checks.wake_pipeline $Models
+.\.venv\Scripts\python.exe -m checks.noise_pipeline $Models
+~~~
+
+Первая команда использует отдельный временный профиль Windows. Если установлен «Диктор Vosk», она дополнительно проверяет переход на WeSpeaker с сохранением прежнего файла до третьего образца. Для телефона используется только HTTPS на 127.0.0.1. Открытие сайтов заменено тестовым исполнителем.
+
+В двух других проверках используются пять голосов Silero. Эталоны хранятся в оперативной памяти. Проверка имени отделена от проверки диктора и распознавания команд. Модуль noise_pipeline добавляет шум с фиксированным зерном генератора. В каждом режиме есть 30 обращений, 15 контрольных фраз и четыре других профиля для каждой записи. Счётчики показывают число прохождений каждой проверки. В ручном режиме имя не требуется. Это регрессионная проверка на синтетических данных. Для независимой оценки нужны другие голоса, физическое оборудование и заранее зафиксированные пороги.

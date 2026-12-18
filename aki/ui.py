@@ -34,7 +34,7 @@ from .core import clean, activate
 from .storage import Store, SECRET
 from .basic import safe_url, number
 from .voice import Voice
-from .profile import Profile
+from .profile import DEFAULT_THRESHOLD
 from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
@@ -148,7 +148,7 @@ class Window(QMainWindow):
         self.voice = Voice(
             self.db, self.bus.event.emit, self.bus.levels.emit, self.heard
         )
-        self.profile = Profile(self.db)
+        self.profile = self.voice.profile
         self.engine.register(
             "record",
             r"(?:включи диктофон|запиши звук) на (\d{1,3}|[а-я]+(?: [а-я]+)?) секунд[уы]?",
@@ -637,6 +637,8 @@ class Window(QMainWindow):
         elif key == "mic":
             self.microphone = value
             self.probe_button.setEnabled(value == "off")
+            self.discard_button.setEnabled(value == "off")
+            self.remove_profile_button.setEnabled(value == "off")
             if value == "off" and self.probe_pending:
                 self.probe_pending = False
                 self.probe_info.setText(
@@ -669,8 +671,9 @@ class Window(QMainWindow):
         elif key == "match":
             self.match_bar.setValue(max(0, value))
         elif key == "enroll":
+            self.discard_button.setVisible(value < 3)
             self.sample_info.setText(
-                "Профиль сохранён."
+                "Профиль WeSpeaker сохранён."
                 if value == 3
                 else f"Принято образцов • {value} из 3. Следующая фраза — "
                 + self.enrollment_hint(value)
@@ -736,7 +739,12 @@ class Window(QMainWindow):
         ):
             self.hard_mute()
             return
-        missing = [k for k in SPEECH_PACK[:3] if not valid(self.voice.root, k)]
+        try:
+            required = ("Речь RU", self.voice.speaker_model(mode), "Silero VAD")
+        except ValueError as e:
+            self.navigate(6)
+            return self.error(str(e))
+        missing = [k for k in required if not valid(self.voice.root, k)]
         if missing:
             self.navigate(9)
             return self.error("Нужны модели для микрофона • " + ", ".join(missing))
@@ -1140,19 +1148,33 @@ class Window(QMainWindow):
             6, "Принимать «окей» за «Аки» (больше ложных срабатываний)", "okay", False
         )
         self.pref(6, "Проверять владельца перед голосовыми командами", "verify", True)
-        self.pref(6, "Порог совпадения, %", "threshold", 55, (30, 95))
+        self.pref(6, "Порог совпадения, %", "threshold", DEFAULT_THRESHOLD, (30, 95))
         self.match_bar = QProgressBar()
         self.match_bar.setValue(0)
         l.addWidget(row(label("Совпадение голоса"), self.match_bar))
-        self.sample_info = label(
-            "Профиль сохранён."
-            if self.profile.path.exists()
-            else "Нужно три образца по 4–7 секунд. Первая фраза — "
-            + self.enrollment_hint(),
-            "muted",
-            True,
-        )
+        try:
+            if self.profile.legacy():
+                status = "Профиль Vosk. Для перехода на WeSpeaker установите «Диктор» и запишите три новых образца."
+            elif self.profile.path.exists():
+                status = "Профиль WeSpeaker сохранён."
+            else:
+                status = (
+                    "Нужно три образца по 4–7 секунд. Первая фраза — "
+                    + self.enrollment_hint()
+                )
+        except ValueError as e:
+            status = str(e)
+        self.sample_info = label(status, "muted", True)
         l.addWidget(self.sample_info)
+        self.discard_button = button(
+            "Отменить регистрацию", self.discard_enrollment, "chip"
+        )
+        self.discard_button.setToolTip(
+            "Забыть новые образцы и оставить сохранённый профиль"
+        )
+        self.discard_button.hide()
+        l.addWidget(row(self.discard_button, None))
+        self.remove_profile_button = button("Удалить профиль", self.reset_profile)
         self.probe_button = button("Проверить голос", lambda: self.toggle_mic("probe"))
         self.probe_button.setToolTip(
             "Проверить одну фразу без выполнения команды и сохранения текста"
@@ -1164,7 +1186,7 @@ class Window(QMainWindow):
             row(
                 button("Записать образец", lambda: self.toggle_mic("enroll"), "action"),
                 self.probe_button,
-                button("Удалить профиль", self.reset_profile),
+                self.remove_profile_button,
                 None,
             )
         )
@@ -1267,7 +1289,31 @@ class Window(QMainWindow):
                 )
         self.keys = Hotkeys(bindings, lambda s: self.bus.event.emit("error", s))
 
+    def can_edit_profile(self):
+        if self.microphone != "off" or (
+            self.voice.capture and self.voice.capture.is_alive()
+        ):
+            self.error("Сначала остановите микрофон.")
+            return False
+        return True
+
+    def discard_enrollment(self):
+        if self.can_edit_profile():
+            self.profile.discard_samples()
+            self.discard_button.hide()
+            self.sample_info.setText(
+                (
+                    "Сохранённый профиль не изменён. "
+                    if self.profile.path.exists()
+                    else ""
+                )
+                + "Для регистрации запишите три образца. Первая фраза — "
+                + self.enrollment_hint()
+            )
+
     def reset_profile(self):
+        if not self.can_edit_profile():
+            return
         if (
             QMessageBox.question(
                 self,
@@ -1278,8 +1324,16 @@ class Window(QMainWindow):
             )
             == QMessageBox.Yes
         ):
-            self.voice.mute()
-            self.profile.reset()
+            if not self.can_edit_profile():
+                return
+            try:
+                self.profile.reset()
+            except OSError:
+                self.error(
+                    "Не удалось удалить голосовой профиль. Проверьте доступ к файлу."
+                )
+                return
+            self.discard_button.hide()
             self.match_bar.setValue(0)
             self.probe_info.setText("Для проверки голоса запишите три образца.")
             self.sample_info.setText(
@@ -1387,14 +1441,19 @@ class Window(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setValue(0)
         l.addWidget(self.progress)
+        model_labels = {
+            "Диктор": "Диктор • WeSpeaker",
+            "Диктор Vosk": "Диктор Vosk • старые профили",
+        }
         for key, m in CAT.items():
+            size = f"{m.size / 1e6:,.1f}".replace(",", " ").replace(".", ",")
             b = button("Скачать", lambda k=key: self.download(k))
             self.model_buttons[key] = b
             l.addWidget(
                 row(
-                    label(key),
+                    label(model_labels.get(key, key)),
                     None,
-                    label(f"{m.size / 1e6:,.1f} МБ  •  {m.license}", "muted"),
+                    label(f"{size} МБ  •  {m.license}", "muted"),
                     b,
                 )
             )
@@ -1503,7 +1562,7 @@ class Window(QMainWindow):
             b.setEnabled(True)
         if not self.model_status.text():
             self.model_status.setText(
-                "Речь RU, Диктор, VAD и TTS   •   102,4 МБ   •   для личного использования"
+                "Речь RU, WeSpeaker, VAD и TTS   •   115,1 МБ   •   для личного использования"
             )
 
     def download(self, selection, archive=None, gguf=None):

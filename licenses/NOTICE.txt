@@ -10,7 +10,7 @@ https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.8.3
 AKI не связан с The Qt Company, Microsoft, Qwen или другими поставщиками.
 
 Условия зависимостей Python см. в подкаталогах licenses. Модели устанавливаются
-отдельно от программы. Vosk RU и SPK, Qwen3, Qwen2.5-VL — Apache-2.0.
+отдельно от программы. Vosk RU и SPK, WeSpeaker VoxCeleb ResNet34, Qwen3, Qwen2.5-VL — Apache-2.0.
 Silero VAD — MIT. Silero TTS v4 от Silero — CC BY-NC-SA 4.0, личное
 некоммерческое использование: https://creativecommons.org/licenses/by-nc-sa/4.0/
 https://github.com/snakers4/silero-models/blob/master/LICENSE

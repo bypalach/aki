@@ -4,6 +4,7 @@ import hashlib, json, os, threading, time, re, wave
 import numpy as np
 from .models import CAT, model_root, valid
 from .russian import spoken
+from .profile import Profile, WESPEAKER_DIM, broadband_noise
 
 
 def devices():
@@ -89,6 +90,7 @@ class Recognizer:
         self.guard = threading.Lock()
         self.model = None
         self.spk = None
+        self.extractor = None
 
     def decoder(self, with_speaker):
         import vosk
@@ -102,18 +104,71 @@ class Recognizer:
             if not with_speaker:
                 return vosk.KaldiRecognizer(self.model, 16000)
             if self.spk is None:
-                if not valid(self.root, "Диктор", full=True):
-                    raise ValueError("Проверьте «Диктор» в разделе моделей.")
-                self.spk = vosk.SpkModel(vosk_path(self.root / CAT["Диктор"].file))
+                if not valid(self.root, "Диктор Vosk", full=True):
+                    raise ValueError("Проверьте «Диктор Vosk» в разделе моделей.")
+                self.spk = vosk.SpkModel(vosk_path(self.root / CAT["Диктор Vosk"].file))
             return vosk.KaldiRecognizer(self.model, 16000, self.spk)
 
-    def decode(self, x, *, check_name=True):
-        r = self.decoder(True)
+    def embed(self, x, result):
+        """Attach a WeSpeaker vector to one decoded, 16 kHz utterance under guard."""
+        words = result.get("result", [])
+        # As with the legacy Vosk backend, count speech in 10 ms frames.
+        # Leading/trailing silence must not qualify a very short recording.
+        frames = min(
+            len(x) // 160,
+            round(100 * sum(max(0, w["end"] - w["start"]) for w in words)),
+        )
+        if frames < 65:
+            return
+        if self.extractor is None:
+            if not valid(self.root, "Диктор", full=True):
+                raise ValueError("Проверьте «Диктор» в разделе моделей.")
+            import sherpa_onnx as so
+
+            cfg = so.SpeakerEmbeddingExtractorConfig(
+                model=str(self.root / CAT["Диктор"].file),
+                num_threads=1,
+                provider="cpu",
+                debug=False,
+            )
+            if not cfg.validate():
+                raise ValueError("Не удалось настроить WeSpeaker.")
+            extractor = so.SpeakerEmbeddingExtractor(cfg)
+            if extractor.dim != WESPEAKER_DIM:
+                raise ValueError("Неверная размерность модели диктора.")
+            self.extractor = extractor
+        stream = self.extractor.create_stream()
+        stream.accept_waveform(
+            sample_rate=16000, waveform=np.ascontiguousarray(x, dtype=np.float32)
+        )
+        stream.input_finished()
+        if self.extractor.is_ready(stream):
+            result["spk"] = self.extractor.compute(stream)
+            result["spk_frames"] = frames
+
+    def decode(self, x, *, check_name=True, legacy=False, enrollment=False):
+        r = self.decoder(legacy)
         with self.guard:
             r.SetWords(True)
             pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
             r.AcceptWaveform(pcm)
             result = json.loads(r.FinalResult())
+            if not legacy:
+                self.embed(x, result)
+                if "spk" in result:
+                    result["broadband"] = broadband_noise(x)
+                    if enrollment:
+                        # Augment locally with 15 dB SNR stationary noise. Store
+                        # only averaged embeddings, never the original waveforms.
+                        level = float(np.sqrt(np.mean(x * x))) / (10 ** (15 / 20))
+                        noise = np.random.default_rng(3021).normal(
+                            0, level, size=len(x)
+                        )
+                        alternate = {"result": result["result"]}
+                        self.embed(np.clip(x + noise.astype("f"), -1, 1), alternate)
+                        if "spk" not in alternate:
+                            raise ValueError("Не удалось проверить образец. Повторите.")
+                        result["spk_noise"] = alternate["spk"]
             if check_name:
                 self.resolve_name(result, pcm)
             return result
@@ -194,6 +249,7 @@ class Voice:
         self.db, self.notify, self.meter, self.heard = db, notify, meter, heard
         self.root = model_root(db)
         self.rec = Recognizer(self.root)
+        self.profile = Profile(db)
         self.cancel = threading.Event()
         self.capture = None
         self.playing = threading.Event()
@@ -217,6 +273,18 @@ class Voice:
         self.cancel = threading.Event()
         self.capture = threading.Thread(target=self.listen, args=(mode,), daemon=True)
         self.capture.start()
+
+    def speaker_model(self, mode):
+        if mode != "enroll" and self.profile.legacy():
+            return "Диктор Vosk"
+        return "Диктор"
+
+    def recognize(self, x, mode="once"):
+        if mode == "enroll":
+            return self.rec.decode(x, enrollment=True)
+        if self.speaker_model(mode) == "Диктор Vosk":
+            return self.rec.decode(x, legacy=True)
+        return self.rec.decode(x)
 
     def listen(self, mode):
         try:
@@ -259,7 +327,7 @@ class Voice:
                         detector.pop()
                         if self.cancel.is_set():
                             break
-                        result = self.rec.decode(audio)
+                        result = self.recognize(audio, mode)
                         if self.cancel.is_set():
                             break
                         if (
