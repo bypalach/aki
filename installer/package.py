@@ -3,8 +3,8 @@
 import argparse
 import hashlib
 import tomllib
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
@@ -45,6 +45,41 @@ def items(root, patterns):
                 yield p, p.relative_to(root).as_posix()
 
 
+# The portable archive includes the entire frozen tree. Reject accidental
+# model downloads, per-user state and private key material before publishing.
+PRIVATE_SUFFIXES = (
+    ".gguf",
+    ".onnx",
+    ".pt",
+    ".pth",
+    ".safetensors",
+    ".mdl",
+    ".tar.bz2",
+    ".pem",
+    ".key",
+    ".pfx",
+    ".p12",
+    ".env",
+    ".dpapi",
+    ".wav",
+    ".part",
+    ".db",
+    ".db-shm",
+    ".db-wal",
+    ".db-journal",
+    ".sqlite",
+    ".sqlite3",
+)
+
+
+def excluded(name):
+    folded = name.casefold()
+    return folded != "_internal/certifi/cacert.pem" and (
+        folded.endswith(PRIVATE_SUFFIXES)
+        or folded.rsplit("/", 1)[-1] == "aki-voice-ru.zip"
+    )
+
+
 def archive(path, entries):
     temp = path.with_suffix(".zip.part")
     names = set()
@@ -53,22 +88,9 @@ def archive(path, entries):
             temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
         ) as z:
             for file, name in entries:
-                # certifi's public CA bundle is required for HTTPS model downloads.
-                if name.lower() in names or (
-                    name != "_internal/certifi/cacert.pem"
-                    and file.suffix.lower()
-                    in (
-                        ".gguf",
-                        ".pt",
-                        ".pem",
-                        ".db",
-                        ".dpapi",
-                        ".wav",
-                        ".part",
-                    )
-                ):
+                if name.casefold() in names or excluded(name):
                     raise ValueError(f"Unexpected archive entry {name}")
-                names.add(name.lower())
+                names.add(name.casefold())
                 z.write(file, "AKI/" + name)
         with zipfile.ZipFile(temp) as z:
             error = z.testzip()

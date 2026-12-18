@@ -24,3 +24,10 @@ dist/
 /models/
 /Documents/
 /offline/
+*.safetensors
+*.pth
+*.mdl
+*.p12
+*.sqlite*
+*.tar.bz2
+AKI-voice-ru.zip

@@ -6,15 +6,21 @@ The only uninstaller started is the one created inside that directory.
 """
 
 import argparse
-from contextlib import closing
 import hashlib
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
+from contextlib import closing
+from pathlib import Path
 
+import numpy as np
+
+from aki import __version__
+from aki.conversation import Conversation
+from aki.profile import WESPEAKER_DIM, Profile
 from aki.storage import Store
+from checks.windows_launch import show
 from installer.package import ROOT, documents, items
 
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{A3D90C3F-281E-40B8-B534-D57026836AE5}_is1"
@@ -41,16 +47,30 @@ def guard():
     except FileNotFoundError:
         pass
     paths = (
+        Path(os.environ["LOCALAPPDATA"]) / "AKI",
         Path(os.environ["LOCALAPPDATA"]) / "Programs/AKI",
         Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/AKI",
     )
     if any(path.exists() for path in paths):
-        raise SystemExit("Existing AKI shortcuts or program directory.")
+        raise SystemExit(
+            "Existing AKI data, shortcuts or program directory. Use a fresh account."
+        )
 
 
 def sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").digest()
+
+
+def verify_version(exe, release):
+    import win32api
+
+    fields = win32api.GetFileVersionInfo(str(exe), "\\")
+    ms, ls = fields["FileVersionMS"], fields["FileVersionLS"]
+    actual = (ms >> 16, ms & 65535, ls >> 16, ls & 65535)
+    if actual != (*map(int, release.split(".")), 0):
+        raise RuntimeError(f"Version mismatch for {exe.name}: {actual} vs {release}")
+    print("OK file version", exe.name, release, flush=True)
 
 
 def verify_tree(installation, expected):
@@ -64,10 +84,66 @@ def verify_tree(installation, expected):
     print("Verified files by SHA-256:", len(expected), flush=True)
 
 
+def seed_data(root):
+    """Synthetic data only. This fixture and its DPAPI keys stay on the test VM."""
+    with closing(Store(root)) as db:
+        for key, value in {
+            "owner": "Тест",
+            "verify": True,
+            "threshold": 68,
+            "tray": False,
+            "hot_enabled": False,
+            "onboarded": True,
+            "anim": False,
+            "hard_mute": True,
+            "keep_dialog": True,
+        }.items():
+            db.set(key, value)
+        db.add("memory", "Факт")
+        Conversation(db).add(0, "Вопрос", "Ответ")
+        profile = Profile(db)
+        samples = np.full(64000, 0.1, dtype="f")
+        vector = np.ones(WESPEAKER_DIM, dtype="f")
+        for _ in range(3):
+            profile.enroll(
+                samples,
+                {
+                    "spk": vector,
+                    "spk_noise": np.arange(WESPEAKER_DIM),
+                    "spk_frames": 350,
+                },
+            )
+        documents = root / "Documents"
+        documents.mkdir(exist_ok=True)
+        with (documents / "Проверка.txt").open("x", encoding="utf-8") as f:
+            f.write("Черновик")
+
+
 def verify_data(root):
     with closing(Store(root)) as db:
-        if db.get("owner") != "Тест" or db.rows("memory")[0][1] != "Факт":
-            raise RuntimeError("The temporary owner data did not survive.")
+        if (
+            db.get("owner") != "Тест"
+            or db.get("verify") is not True
+            or db.get("threshold") != 68
+            or [r[1] for r in db.rows("memory")] != ["Факт"]
+            or (root / "Documents/Проверка.txt").read_text(encoding="utf-8")
+            != "Черновик"
+        ):
+            raise RuntimeError(
+                "The temporary settings, document or memory did not survive."
+            )
+        chat = Conversation(db)
+        if not db.get("keep_dialog") or [m["content"] for m in chat.history] != [
+            "Вопрос",
+            "Ответ",
+        ]:
+            raise RuntimeError("Could not decrypt the temporary conversation.")
+        profile = Profile(db)
+        expected = np.full(WESPEAKER_DIM, 1 / np.sqrt(WESPEAKER_DIM))
+        if not np.allclose(profile.load(), expected) or np.allclose(
+            profile.load(noisy=True), expected
+        ):
+            raise RuntimeError("Could not restore both DPAPI speaker references.")
 
 
 def run(previous=None):
@@ -92,12 +168,11 @@ def run(previous=None):
         ):
             raise ValueError("Build a distinct previous version first.")
     with tempfile.TemporaryDirectory(prefix="AKI-") as folder:
-        root = Path(folder)
+        root = Path(folder).resolve(strict=True)
         dest = root / "Тест установки"
         data = root / "Local/AKI"
-        with closing(Store(data)) as db:
-            db.set("owner", "Тест")
-            db.add("memory", "Факт")
+        seed_data(data)
+        verify_data(data)
         env = dict(
             os.environ, LOCALAPPDATA=str(data.parent), QT_QPA_PLATFORM="offscreen"
         )
@@ -121,7 +196,10 @@ def run(previous=None):
                 ]
             for step, image, manifest in steps:
                 if step == "rollback":
-                    if not uninstall.is_file() or not uninstall.resolve().is_relative_to(root.resolve()):
+                    if (
+                        not uninstall.is_file()
+                        or not uninstall.resolve().is_relative_to(root.resolve())
+                    ):
                         raise RuntimeError("Missing local uninstaller")
                     # Remove new-only files before restoring the previous image.
                     subprocess.run(
@@ -132,10 +210,23 @@ def run(previous=None):
                 arguments[0] = str(image)
                 subprocess.run(arguments, env=env, check=True, timeout=300)
                 verify_tree(dest, manifest)
+                release = "0.1.3" if step in ("baseline", "rollback") else __version__
+                verify_version(dest / "AKI.exe", release)
+                verify_version(image, release)
                 verify_data(data)
                 print("OK", step, flush=True)
                 if step != "reinstall":
+                    if previous:
+                        # Open the same protected fixture with both *installed*
+                        # versions. --self-test alone uses its own empty Store.
+                        show(dest / "AKI.exe", data.parent)
+                        verify_data(data)
+                        print(
+                            "OK desktop / settings / memory / DPAPI voice and chat / TXT",
+                            flush=True,
+                        )
                     report = root / "report.txt"
+                    report.unlink(missing_ok=True)
                     command = [
                         str(dest / "AKI.exe"),
                         "--self-test",

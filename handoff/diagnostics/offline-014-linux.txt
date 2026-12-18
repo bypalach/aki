@@ -1,0 +1,5 @@
+PASS Qt, local command, no LLM or microphone needed
+PASS verified speech ZIP / synthetic audio / VAD / ASR / embedding
+PASS offline GigaAM / stereo 48 kHz / cancel and retry / draft only
+PASS no Python DNS, connect or sendto attempts
+PASS GigaAM / interrupted extraction / cleanup / retry / SHA-256
