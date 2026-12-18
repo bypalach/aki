@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QVBoxLayout,
     QHBoxLayout,
+    QBoxLayout,
+    QSizePolicy,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -458,6 +460,10 @@ class Window(QMainWindow):
         compact = self.width() < 1020
         short = self.height() < 675
         self.rail.setFixedWidth(80 if compact else 231)
+        if hasattr(self, "model_actions"):
+            self.model_actions.setDirection(
+                QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight
+            )
         for item in self.nav_text:
             item.setVisible(not compact)
         for i, button in enumerate(self.nav):
@@ -1454,15 +1460,11 @@ class Window(QMainWindow):
         self.cancel_download = threading.Event()
         self.pause_button = button("Приостановить", self.cancel_download.set)
         self.pause_button.setEnabled(False)
-        l.addWidget(
-            row(
-                self.pack_button,
-                self.local_pack_button,
-                self.gguf_button,
-                self.pause_button,
-                None,
-            )
-        )
+        self.model_actions = QBoxLayout(QBoxLayout.LeftToRight)
+        self.model_actions.setSpacing(8)
+        self.model_actions.addWidget(row(self.pack_button, self.pause_button, None))
+        self.model_actions.addWidget(row(self.local_pack_button, self.gguf_button, None))
+        l.addLayout(self.model_actions)
         l.addWidget(self.model_status)
         l.addWidget(self.use_model)
         self.progress = QProgressBar()
@@ -1523,6 +1525,7 @@ class Window(QMainWindow):
         )
 
         self.folder_info = label("", "muted", True)
+        self.folder_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.show_model_folder()
         l.addWidget(self.folder_info)
         l.addWidget(row(self.choose_models_button, self.default_models_button, None))
@@ -1533,7 +1536,8 @@ class Window(QMainWindow):
         text = f"Папка моделей   •   {current}"
         if pending != current:
             text += f"\nПри следующем запуске   •   {pending}"
-        self.folder_info.setText(text)
+        self.folder_info.setToolTip(text)
+        self.folder_info.setText(text.replace("\\", "/"))
 
     def choose_models(self, reset=False):
         target = ""

@@ -1,0 +1,9 @@
+Verified test.tsv 735258 cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6
+Verified audio/test.tar.gz 433142634 8a0d6a0d23c3421f50c575bcf65d875cd19dadae2f7cabb415024f81b65178b1
+Dictation
+Resuming giga-partial.txt Clips 600 seconds 6980.70 words 11694 edits 429 WER 3.67% exact 371 empty 0 text prefixes ref 0 decoded 0 elapsed 770.02
+Clips 650 seconds 7525.20 words 12635 edits 454 WER 3.59% exact 405 empty 0 text prefixes ref 0 decoded 0 elapsed 98.27
+Clips 700 seconds 8106.00 words 13637 edits 497 WER 3.64% exact 433 empty 0 text prefixes ref 0 decoded 0 elapsed 191.98
+Clips 750 seconds 8725.08 words 14655 edits 536 WER 3.66% exact 463 empty 0 text prefixes ref 0 decoded 0 elapsed 264.42
+Clips 775 seconds 8993.82 words 15098 edits 544 WER 3.60% exact 482 empty 0 text prefixes ref 0 decoded 0 elapsed 309.76
+PASS complete FLEURS ru_ru test split, only file transcription

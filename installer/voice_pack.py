@@ -44,7 +44,7 @@ def build(models, output):
             if not valid(probe, key, full=True):
                 raise RuntimeError("Installed files did not match checksums")
         part.replace(destination)
-    print("Verified offline speech pack", destination, destination.stat().st_size)
+    print("Verified offline speech pack", destination.name, destination.stat().st_size)
 
 
 if __name__ == "__main__":

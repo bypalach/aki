@@ -103,7 +103,7 @@ class Draft(QDialog):
             self,
             "Новый TXT в документах AKI",
             "Имя нового файла",
-            text=datetime.now().strftime("Расшифровка %Y-%m-%d %H-%M-%S"),
+            text="Расшифровка " + datetime.now().strftime("%Y-%m-%d %H-%M-%S"),
         )
         if not ok:
             return
