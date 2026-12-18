@@ -217,7 +217,7 @@ class Recognizer:
             if short_end >= onset + 14000:
                 return
 
-    def transcribe(self, path):
+    def transcribe(self, path, *, cancel=None, progress=None):
         with wave.open(str(path), "rb") as f:
             if f.getsampwidth() != 2 or f.getnchannels() not in (1, 2):
                 raise ValueError("Нужен WAV PCM16.")
@@ -228,7 +228,10 @@ class Recognizer:
             # This is data processing. A transcript never reaches the command router.
             parts = []
             recognizer = self.decoder(False)
+            total = f.getnframes()
             while data := f.readframes(rate // 4):
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("Расшифровка остановлена.")
                 x = (
                     np.frombuffer(data, "<i2")
                     .reshape(-1, f.getnchannels())
@@ -240,6 +243,12 @@ class Recognizer:
                 )
                 if recognizer.AcceptWaveform(pcm):
                     parts.append(json.loads(recognizer.Result()).get("text", ""))
+                if progress and total:
+                    progress(f.tell(), total)
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Расшифровка остановлена.")
+            if f.tell() != total:
+                raise ValueError("Файл WAV обрывается. Проверьте запись.")
             parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
             return " ".join(filter(None, parts)) or "Речь не обнаружена."
 
@@ -282,6 +291,10 @@ class Voice:
     def recognize(self, x, mode="once"):
         if mode == "enroll":
             return self.rec.decode(x, enrollment=True)
+        if mode == "draft":
+            return self.rec.decode(
+                x, check_name=False, legacy=self.speaker_model(mode) == "Диктор Vosk"
+            )
         if self.speaker_model(mode) == "Диктор Vosk":
             return self.rec.decode(x, legacy=True)
         return self.rec.decode(x)

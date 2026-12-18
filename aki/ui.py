@@ -39,12 +39,15 @@ from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
     SPEECH_PACK,
+    GIGA,
     valid,
     prepare_folder,
     import_gguf,
     install as download_model,
 )
 from .speech_pack import install_pack
+from .giga_pack import install_archive
+from .transcript_ui import BASIC, KEY as TRANSCRIBER, Transcripts
 from .windows import scan
 
 PAGES = [
@@ -422,7 +425,7 @@ class Window(QMainWindow):
             after=self.clear_context,
         )
         self.keep_dialog.setEnabled(os.name == "nt")
-        self.pages[1].addWidget(row(button("Очистить диалог", self.clear_chat), None))
+        self.transcripts = Transcripts(self)
         for item in self.engine.chat.snapshot()[1]:
             author = "Вы" if item["role"] == "user" else "AKI"
             self.dialog.insertPlainText(author + "   •   " + item["content"] + "\n")
@@ -503,10 +506,18 @@ class Window(QMainWindow):
             self.entry.clear()
 
     def stop_work(self):
+        self.transcripts.stop()
         self.stopped_turn = self.turn
         self.engine.cancel.set()
         self.voice.stop()
-        if self.microphone in ("record", "probe", "enroll", "once", "starting"):
+        if self.microphone in (
+            "record",
+            "probe",
+            "enroll",
+            "once",
+            "starting",
+            "draft",
+        ):
             self.hard_mute()
 
     def write_answer(self, answer, final):
@@ -607,6 +618,9 @@ class Window(QMainWindow):
             )
 
     def clear_chat(self):
+        self.transcripts.stop()
+        if self.microphone == "draft":
+            self.hard_mute()
         self.turn += 1
         self.live_span = None
         self.engine.cancel.set()
@@ -652,6 +666,8 @@ class Window(QMainWindow):
                 if off
                 else "●  Подключаю микрофон"
                 if value == "starting"
+                else "●  Диктовка в черновик"
+                if value == "draft"
                 else "●  Запись в WAV"
                 if value == "record"
                 else "●  Микрофон активен"
@@ -685,6 +701,16 @@ class Window(QMainWindow):
 
     def heard(self, mode, x, result):
         try:
+            if mode == "draft":
+                # Dictation has its own non-executing destination. Never pass
+                # the transcript to the router, even if it sounds imperative.
+                ticket = self.voice.cancel
+                if self.db.get("verify", True):
+                    self.profile.verify_speaker(
+                        result, lambda score: self.bus.event.emit("match", score)
+                    )
+                self.bus.post.emit(lambda: self.transcripts.from_mic(x, result, ticket))
+                return
             if mode == "probe":
                 report = self.profile.probe(
                     x, result, lambda score: self.bus.event.emit("match", score)
@@ -799,6 +825,7 @@ class Window(QMainWindow):
         if self.quitting:
             return
         self.quitting = True
+        self.transcripts.stop()
         self.capture_timer.stop()
         self.allow_capture()
         self.engine.cancel.set()
@@ -1414,9 +1441,9 @@ class Window(QMainWindow):
         self.pack_button = button(
             "Скачать голосовой набор", lambda: self.download(SPEECH_PACK), "action"
         )
-        self.local_pack_button = button("Из ZIP", self.select_speech_pack)
+        self.local_pack_button = button("Из архива", self.select_speech_pack)
         self.local_pack_button.setToolTip(
-            "Установить голосовой набор из AKI-voice-ru.zip без сети"
+            "Установить голосовой ZIP или дополнительную GigaAM v4 из tar.bz2 без сети"
         )
         self.gguf_button = button("Из GGUF", self.select_gguf)
         self.gguf_button.setToolTip(
@@ -1442,6 +1469,7 @@ class Window(QMainWindow):
         self.progress.setValue(0)
         l.addWidget(self.progress)
         model_labels = {
+            GIGA: "GigaAM v4 • диктовка и WAV",
             "Диктор": "Диктор • WeSpeaker",
             "Диктор Vosk": "Диктор Vosk • старые профили",
         }
@@ -1472,8 +1500,26 @@ class Window(QMainWindow):
             ["Отключена"] + [k for k in CAT if k.startswith("Qwen3 ")],
             after=lambda: self.job(self.engine.ai.unload),
         )
+        self.transcriber_choice = self.pref(
+            9,
+            "Диктовка и расшифровка WAV",
+            TRANSCRIBER,
+            BASIC,
+            [BASIC, GIGA],
+            after=lambda: self.job(self.transcripts.rec.unload),
+        )
+
+        def unload():
+            self.engine.ai.unload()
+            self.transcripts.rec.unload()
+
+        l.addWidget(button("Выгрузить из памяти", lambda: self.job(unload)))
         l.addWidget(
-            button("Выгрузить из памяти", lambda: self.job(self.engine.ai.unload))
+            label(
+                "В «Диалогах» нажмите «Диктовать». Голосовые команды по-прежнему проверяются через Vosk и профиль диктора.",
+                "muted",
+                True,
+            )
         )
 
         self.folder_info = label("", "muted", True)
@@ -1510,10 +1556,16 @@ class Window(QMainWindow):
 
     def select_speech_pack(self):
         path = QFileDialog.getOpenFileName(
-            self, "Установить голосовой набор без сети", "", "AKI-voice-ru (*.zip)"
+            self,
+            "Установить голосовой набор или GigaAM без сети",
+            "",
+            "Архивы речи (*.zip *.tar.bz2)",
         )[0]
         if path:
-            self.download(SPEECH_PACK, archive=Path(path))
+            self.download(
+                GIGA if path.lower().endswith(".tar.bz2") else SPEECH_PACK,
+                archive=Path(path),
+            )
 
     def select_gguf(self):
         path = QFileDialog.getOpenFileName(
@@ -1527,7 +1579,10 @@ class Window(QMainWindow):
 
     def use_verified_model(self):
         key = self.use_model.property("verified")
-        if (
+        if key == GIGA and valid(self.voice.root, GIGA):
+            self.transcriber_choice.setCurrentText(GIGA)
+            self.model_status.setText("Для диктовки и WAV выбрана GigaAM v4.")
+        elif (
             key
             and key in CAT
             and key.startswith("Qwen3 ")
@@ -1570,7 +1625,8 @@ class Window(QMainWindow):
             return
         keys = (selection,) if isinstance(selection, str) else tuple(selection)
         verify_only = (
-            len(keys) == 1
+            not archive
+            and len(keys) == 1
             and keys[0] not in self.needs_repair
             and valid(self.voice.root, keys[0])
         )
@@ -1612,6 +1668,8 @@ class Window(QMainWindow):
             if gguf:
                 return import_gguf(self.voice.root, gguf, progress)
             if archive:
+                if keys == (GIGA,):
+                    return install_archive(self.voice.root, archive, progress)
                 return install_pack(self.voice.root, archive, progress)
             for key in keys:
                 progress(0, CAT[key].size)
@@ -1642,7 +1700,11 @@ class Window(QMainWindow):
             self.models_ready()
             self.progress.setValue(100)
             self.model_status.setText("Проверено по SHA-256   •   " + ", ".join(ready))
-            if (
+            if ready == (GIGA,) and self.transcriber_choice.currentText() != GIGA:
+                self.use_model.setProperty("verified", GIGA)
+                self.use_model.setText("Выбрать GigaAM v4 для диктовки и WAV")
+                self.use_model.show()
+            elif (
                 len(ready) == 1
                 and ready[0].startswith("Qwen3 ")
                 and self.llm_choice.currentText() != ready[0]
@@ -1748,7 +1810,7 @@ class Window(QMainWindow):
                     ),
                 ),
                 button("Добавить файл", self.import_document),
-                button("Расшифровать WAV", self.transcribe),
+                button("Расшифровать WAV", self.transcripts.pick),
                 None,
             )
         )
@@ -1783,16 +1845,3 @@ class Window(QMainWindow):
                 self.notice_timer.start(10000)
 
             self.job(lambda: import_document(self.db.root / "Documents", path), ready)
-
-    def transcribe(self):
-        path = QFileDialog.getOpenFileName(
-            self, "Выберите аудиофайл", "", "WAV PCM16 (*.wav)"
-        )[0]
-        if path:
-
-            def ready(text):
-                self.navigate(1)
-                self.dialog.moveCursor(QTextCursor.End)
-                self.dialog.insertPlainText("Расшифровка • " + text + "\n")
-
-            self.job(lambda: self.voice.rec.transcribe(path), ready)

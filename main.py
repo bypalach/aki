@@ -190,17 +190,24 @@ def smoke(app, output, models=None):
             document = Path(sys.argv[sys.argv.index("--check-document") + 1])
             sample = read_document(document)
             log(f"OK document / {document.suffix} / {len(sample)} characters")
-        if "--check-voice-pack" in sys.argv or "--check-gguf" in sys.argv:
+        archive_options = ("--check-voice-pack", "--check-giga", "--check-gguf")
+        if any(flag in sys.argv for flag in archive_options):
             import time
-            from aki.models import SPEECH_PACK
+            from aki.models import GIGA, SPEECH_PACK
 
-            for option in ("--check-voice-pack", "--check-gguf"):
+            for option in archive_options:
                 if option not in sys.argv:
                     continue
                 source = Path(sys.argv[sys.argv.index(option) + 1]).absolute()
                 w.navigate(9)
                 if option == "--check-voice-pack":
                     w.download(SPEECH_PACK, archive=source)
+                elif option == "--check-giga":
+                    if not models:
+                        raise ValueError(
+                            "Дополните --check-giga параметром --check-voice-pack или --check-models."
+                        )
+                    w.download(GIGA, archive=source)
                 else:
                     w.download((), gguf=source)
                 deadline = time.monotonic() + 300
@@ -215,6 +222,16 @@ def smoke(app, output, models=None):
                 if option == "--check-voice-pack":
                     models = w.voice.root
                     log("OK offline speech pack")
+                elif option == "--check-giga":
+                    if w.use_model.isHidden() or GIGA not in w.use_model.text():
+                        raise RuntimeError("GigaAM model selection")
+                    w.use_model.click()
+                    if (
+                        db.get("transcriber") != GIGA
+                        or w.transcripts.rec.model is not None
+                    ):
+                        raise RuntimeError("GigaAM must load lazily")
+                    log("OK offline GigaAM / selection / lazy load")
                 else:
                     if w.use_model.isHidden() or "1.7B" not in w.use_model.text():
                         raise RuntimeError("Self-test needs the pinned Qwen3 1.7B GGUF")
@@ -271,6 +288,35 @@ def smoke(app, output, models=None):
             if not result.get("text") or len(result.get("spk", [])) != 256:
                 raise RuntimeError("ASR")
             log("OK Silero / VAD / ASR / speaker • WeSpeaker 256 • " + result["text"])
+            if "--check-giga" in sys.argv:
+                from aki.transcript_ui import Draft
+
+                before = w.entry.text(), w.dialog.toPlainText(), db.rows("alarm")
+                w.transcripts.from_mic(audio, result, w.voice.cancel)
+                deadline = time.monotonic() + 120
+                while w.transcripts.cancel is not None:
+                    if time.monotonic() > deadline:
+                        w.transcripts.stop()
+                        raise RuntimeError("GigaAM recognition timed out")
+                    app.processEvents()
+                    time.sleep(0.01)
+                editor = w.findChild(Draft)
+                if editor is None:
+                    raise RuntimeError("No GigaAM draft: " + w.notice.text())
+                text = editor.editor.toPlainText()
+                if not ("браузер" in text.casefold() and "погод" in text.casefold()):
+                    raise RuntimeError("Unexpected dictation: " + text)
+                editor.reject()
+                if (
+                    before != (w.entry.text(), w.dialog.toPlainText(), db.rows("alarm"))
+                    or w.busy
+                ):
+                    raise RuntimeError("Draft affected the command line, chat or timer")
+                w.transcripts.rec.unload()
+                log(
+                    "OK Sherpa-ONNX GigaAM v4 / editable draft / no submission • "
+                    + text
+                )
         w.hide()
         w.floating.close()
     log("PASS")

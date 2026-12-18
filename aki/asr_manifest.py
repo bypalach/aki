@@ -1,4 +1,4 @@
-"""Expected Vosk files, generated from the two SHA-256 pinned official ZIPs."""
+"""Exact member sizes and hashes from the pinned Vosk and Sherpa-ONNX releases."""
 
 FILES = {
     "vosk-model-small-ru-0.22": {
@@ -81,4 +81,30 @@ FILES = {
             "fab14481fb27c41df0f1825afe18530e4f6d128dbb2c239ee86d8d7096e22c33",
         ),
     },
+}
+
+# The upstream tarball also includes scripts and examples. AKI installs only
+# the graph, decoder, joiner, labels and the upstream MIT notice.
+GIGA_PACKAGE = "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28"
+FILES["gigaam-v4"] = {
+    "decoder.onnx": (
+        4600143,
+        "af4b2b18119edd8886f7f1707e425fdf6d33b04fecee10694946c097b75073d2",
+    ),
+    "encoder.int8.onnx": (
+        240077125,
+        "fb46dc31e87e4984dae9a2505dceb2cb9bf7b45dc12992dd09425dc0a773ce9d",
+    ),
+    "joiner.onnx": (
+        2712927,
+        "5dd00da87105cefba92ee239a04d6e1fdb8b22c3e8240223aa435da732828aee",
+    ),
+    "tokens.txt": (
+        9982,
+        "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+    ),
+    "LICENSE": (
+        1061,
+        "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+    ),
 }

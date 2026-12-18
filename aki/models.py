@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import hashlib, os, shutil, tempfile, zipfile, threading, time
-from .asr_manifest import FILES
+from .asr_manifest import FILES, GIGA_PACKAGE
 from pathlib import Path
 import requests
 
@@ -51,6 +51,14 @@ CAT = {
         BASE + "spk-0.4.zip",
     ),
 }
+GIGA = "GigaAM v4"
+CAT[GIGA] = Model(
+    "gigaam-v4",
+    166999918,
+    "e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23",
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{GIGA_PACKAGE}.tar.bz2",
+    "MIT",
+)
 CAT["Qwen3 1.7B"] = Model(
     "Qwen3-1.7B-Q8_0.gguf",
     1834426016,
@@ -211,7 +219,24 @@ def download(url, path, size, sha, progress=lambda *_: None):
 _lock = threading.Lock()
 
 
+def _publish(stage, dest):
+    """Move a verified directory or file into place, restoring it on failure."""
+    backup = dest.with_name(f"{dest.name}.damaged-{time.time_ns()}")
+    if dest.exists():
+        dest.rename(backup)
+    try:
+        stage.replace(dest)
+    except OSError:
+        if backup.exists() and not dest.exists():
+            backup.rename(dest)
+        raise
+
+
 def install(root, key, progress=lambda *_: None):
+    if key == GIGA:
+        from .giga_pack import install_archive
+
+        return install_archive(root, progress=progress)
     with _lock:
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
@@ -243,15 +268,7 @@ def install(root, key, progress=lambda *_: None):
                     z.extract(f"{m.file}/{name}", temp)
                 if not valid(temp, key, full=True):
                     raise ValueError("Ошибка целостности распакованной модели.")
-                backup = dest.with_name(f"{m.file}.damaged-{time.time_ns()}")
-                if dest.exists():
-                    dest.rename(backup)
-                try:
-                    (Path(temp) / m.file).rename(dest)
-                except OSError:
-                    if backup.exists() and not dest.exists():
-                        backup.rename(dest)
-                    raise
+                _publish(Path(temp) / m.file, dest)
             path.unlink()
         return dest
 
@@ -316,13 +333,5 @@ def import_gguf(root, source, progress=lambda *_: None):
             if inplace or valid(root, key, full=True):
                 return key
             progress(size, size)
-            backup = dest.with_name(f"{dest.name}.damaged-{time.time_ns()}")
-            if dest.exists():
-                dest.rename(backup)
-            try:
-                stage.replace(dest)
-            except OSError:
-                if backup.exists() and not dest.exists():
-                    backup.rename(dest)
-                raise
+            _publish(stage, dest)
         return key
