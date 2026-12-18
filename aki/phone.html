@@ -6,12 +6,13 @@
 <section id="connect"><h2>Сопряжение</h2><small>Введите одноразовый код с экрана ПК.</small><form id="pair"><input id="pin" aria-label="Код сопряжения" inputmode="numeric" pattern="[0-9]{8}" autocomplete="off" required maxlength="8" placeholder="8 цифр"><button class="primary">Войти</button></form></section>
 <p id="answer" role="status"></p>
 <main hidden id="main">
-<section><h2>Команда</h2><form id="send"><input aria-label="Команда" id="text" required maxlength="300" placeholder="Введите команду"><button aria-label="Отправить" class="primary">➜</button></form><div class="line"><button id="mic">Говорить</button><button id="refresh">Состояние</button></div><button id="cancel" hidden>Отменить запись</button><small id="stats"></small></section>
+<section><h2>Команда</h2><form id="send"><input aria-label="Команда" id="text" required maxlength="300" placeholder="Введите команду"><button aria-label="Отправить" class="primary">➜</button></form><div class="line"><button id="mic">Говорить</button><button id="refresh">Состояние</button></div><button id="stopCommand" hidden>Остановить команду</button><button id="cancel" hidden>Отменить запись</button><small id="stats"></small></section>
 <section><h2>Громкость <span id="value"></span></h2><input id="volume" type="range" min="0" max="100" aria-label="Установить громкость"><div class="line"><button data-c="продолжи воспроизведение">Играть</button><button data-c="пауза">Пауза</button></div><div class="line"><button data-c="предыдущий трек">Назад</button><button data-c="следующий трек">Далее</button></div></section>
 <section><h2>Программы и сценарии</h2><div id="apps"></div><h2>Уведомления</h2><p id="notices"></p></section><button id="exit">Завершить сеанс</button>
 </main><script>
 'use strict'
 const $ = id => document.getElementById(id)
+let activeId = ""
 let token = sessionStorage.aki || '', stopRecording, captureId = 0
 function update() {
   $('connect').hidden = !!token
@@ -24,6 +25,8 @@ function cancelCapture() {
 function reset() {
   cancelCapture()
   token = ''
+  activeId = ''
+  $('stopCommand').hidden = true
   sessionStorage.removeItem('aki')
   $('text').value = ''
   $('apps').replaceChildren()
@@ -32,16 +35,29 @@ function reset() {
 }
 async function api(op, body = '') {
   const issuedFor = token
+  const running = op === 'command' || op === 'voice'
+  if (running && activeId) {
+    $('answer').textContent = 'Дождитесь завершения команды или остановите её.'
+    return
+  }
+  if (running) {
+    activeId = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, '0')).join('')
+    $('stopCommand').hidden = false
+    $('answer').textContent = 'Выполняю…'
+  }
+  const request = running || op === 'cancel' ? activeId : ''
+  const headers = token ? {Authorization: 'Bearer ' + token} : {}
+  if (request) headers['X-AKI-Request'] = request
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 45000)
   try {
     const r = await fetch('/' + op, {
       method: 'POST',
-      headers: token ? {Authorization: 'Bearer ' + token} : {},
+      headers,
       body, signal: controller.signal
     })
     const data = await r.json()
-    if (issuedFor !== token) return
+    if (issuedFor !== token || (request && request !== activeId)) return
     if (r.status === 401) reset()
     if (!r.ok) throw Error(data.detail || 'Ошибка соединения')
     if (op === 'status') {
@@ -65,7 +81,13 @@ async function api(op, body = '') {
   } catch (e) {
     $('answer').textContent = e.name === 'AbortError' || e instanceof TypeError
       ? 'Связь с ПК потеряна. Проверьте результат на компьютере. Команда не повторялась.' : e.message
-  } finally { clearTimeout(timeout) }
+  } finally {
+    clearTimeout(timeout)
+    if (running && activeId === request) {
+      activeId = ''
+      $('stopCommand').hidden = true
+    }
+  }
 }
 $('pair').onsubmit = e => {
   e.preventDefault()
@@ -74,8 +96,9 @@ $('pair').onsubmit = e => {
 }
 $('send').onsubmit = e => {
   e.preventDefault()
+  const free = !activeId
   api('command', $('text').value)
-  $('text').value = ''
+  if (free) $('text').value = ''
 }
 $('exit').onclick = async () => {
   cancelCapture()
@@ -88,6 +111,7 @@ $('refresh').onclick = () => api('status')
 $('volume').oninput = e => $('value').textContent = e.target.value + '%'
 $('volume').onchange = e => api('command', 'громкость ' + e.target.value)
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => api('command', b.dataset.c))
+$('stopCommand').onclick = () => { if (activeId) api('cancel') }
 $('cancel').onclick = cancelCapture
 window.addEventListener('pagehide', cancelCapture)
 document.addEventListener('visibilitychange', () => { if (document.hidden) cancelCapture() })

@@ -1,6 +1,7 @@
 """Optional LAN-only HTTPS service. Pairing codes and sessions live in RAM."""
 
-import hashlib, ipaddress, secrets, socket, threading, time
+import asyncio, re, hashlib, ipaddress, secrets, socket, threading, time
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections import defaultdict, deque
@@ -152,11 +153,16 @@ class Sessions:
         if not auth.startswith("Bearer "):
             raise HTTPException(401, "Сопрягите устройство.")
         key = self.key(auth[7:])
-        with self.lock:
-            if self.devices.get(key, ("", 0))[1] < time.monotonic():
-                self.devices.pop(key, None)
-                raise HTTPException(401, "Сеанс завершён.")
+        if not self.active(key):
+            raise HTTPException(401, "Сеанс завершён.")
         return key
+
+    def active(self, key):
+        with self.lock:
+            if self.devices.get(key, ("", 0))[1] <= time.monotonic():
+                self.devices.pop(key, None)
+                return False
+            return True
 
     def revoke(self, key=None):
         with self.lock:
@@ -184,6 +190,8 @@ async def body(req, limit):
 
 def app_for(owner):
     sessions = owner.sessions
+    # Only this event loop owns the registry. Workers see just their stop event.
+    pending = {}
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -221,44 +229,86 @@ def app_for(owner):
             raise HTTPException(400)
         return {"token": sessions.pair(req.client.host, pin)}
 
+    async def decode(data, auth):
+        if len(data) < 8000 or len(data) % 2:
+            raise HTTPException(400, "Нужна речь PCM16.")
+        if not owner.voice_slot.acquire(blocking=False):
+            raise HTTPException(409, "Обработка голоса уже идёт.")
+        try:
+            sessions.check(auth)
+            return await run_in_threadpool(owner.decode, data)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(400, "Повторите фразу и проверьте голосовой профиль.")
+        finally:
+            owner.voice_slot.release()
+
+    async def watch_connection(req, stop):
+        # Read the ASGI disconnect only after the whole POST body was consumed.
+        while True:
+            event = await req.receive()
+            if event["type"] == "http.disconnect":
+                stop.set()
+                return
+
     @app.post("/{op}")
     async def invoke(op: str, req: Request):
         auth = req.headers.get("authorization", "")
         key = sessions.check(auth)
-        sessions.limit(key, 45)
         if op == "logout":
             sessions.revoke(key)
             return {"answer": "Сеанс завершён."}
+        request_id = req.headers.get("x-aki-request", "")
+        if request_id and not re.fullmatch("[0-9a-f]{24}", request_id):
+            raise HTTPException(400)
+        if op == "cancel":
+            sessions.limit("cancel:" + key, 45)
+            # Never let an old response or another device stop the next command.
+            current = pending.get(key)
+            if request_id and current and current[0] == request_id:
+                current[1].set()
+                return {"answer": "Остановка запрошена."}
+            raise HTTPException(409, "Нет такой активной команды.")
+        sessions.limit(key, 45)
         if op == "status":
-            return await run_in_threadpool(owner.overview)
+            status_data = await run_in_threadpool(owner.overview)
+            sessions.check(auth)
+            return status_data
         if op not in ("voice", "command"):
             raise HTTPException(404)
-        if op == "voice":
-            data = await body(req, 16000 * 2 * 16)
-            if len(data) < 8000 or len(data) % 2:
-                raise HTTPException(400, "Нужна речь PCM16.")
-            if not owner.voice_slot.acquire(blocking=False):
-                raise HTTPException(409, "Обработка голоса уже идёт.")
-            try:
-                sessions.check(auth)
-                cmd = await run_in_threadpool(owner.decode, data)
-            except HTTPException:
-                raise
-            except Exception:
-                raise HTTPException(
-                    400, "Повторите фразу и проверьте голосовой профиль."
-                )
-            finally:
-                owner.voice_slot.release()
-        else:
-            try:
-                cmd = (await body(req, 1024)).decode("utf-8")
-            except UnicodeError:
-                raise HTTPException(400)
-        if not cmd:
-            raise HTTPException(400, "Нет команды.")
-        sessions.check(auth)
-        return {"answer": await run_in_threadpool(owner.execute, cmd, auth)}
+        if key in pending:
+            raise HTTPException(409, "Дождитесь завершения команды.")
+        stop = threading.Event()
+        pending[key] = request_id, stop
+        watcher = None
+        try:
+            data = await body(req, 16000 * 2 * 16 if op == "voice" else 1024)
+            sessions.check(auth)
+            if stop.is_set():
+                return {"answer": "Отменено."}
+            watcher = asyncio.create_task(watch_connection(req, stop))
+            if op == "voice":
+                cmd = await decode(data, auth)
+            else:
+                try:
+                    cmd = data.decode("utf-8")
+                except UnicodeError:
+                    raise HTTPException(400)
+            sessions.check(auth)
+            if stop.is_set():
+                return {"answer": "Отменено."}
+            if not cmd:
+                raise HTTPException(400, "Нет команды.")
+            answer = await run_in_threadpool(owner.execute, cmd, auth, stop)
+            return {"answer": answer}
+        finally:
+            stop.set()
+            pending.pop(key, None)
+            if watcher:
+                watcher.cancel()
+                with suppress(asyncio.CancelledError):
+                    await watcher
 
     return app
 
@@ -281,16 +331,21 @@ class Mobile:
             notifications=list(self.notifications),
         )
 
-    def execute(self, cmd, auth):
+    def execute(self, cmd, auth, stop=None):
         engine = self.w.engine
         if not engine.lock.acquire(blocking=False):
             raise HTTPException(409, "AKI занят.")
         try:
-            self.sessions.check(auth)
-            answer = engine.run(cmd, "phone")
+            key = self.sessions.check(auth)
+
+            def permitted():
+                return (stop is None or not stop.is_set()) and self.sessions.active(key)
+
+            answer = engine.run(cmd, "phone", permit=permitted)
             self.w.bus.post.emit(self.w.refresh)
             if hasattr(self.w.bus, "event"):
                 self.w.bus.event.emit("state", "Ожидание")
+            self.sessions.check(auth)
             return answer
         finally:
             engine.lock.release()

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-import re, threading
+import re, threading, time
 from .storage import SECRET
 from .conversation import Conversation
 
@@ -62,6 +62,7 @@ class Engine:
         self.skills = {}
         self.lock = threading.RLock()
         self.cancel = threading.Event()
+        self._permit = None
         self.sleeping = False
         self.context = ""
         self.chat = Conversation(db)
@@ -192,7 +193,28 @@ class Engine:
             start = boundary.end()
         return [*parts, text[start:]]
 
-    def run(self, s, source="local", depth=0):
+    def cancelled(self):
+        """Recheck the origin of a running request before each new action."""
+        if self.cancel.is_set():
+            return True
+        if self._permit is not None and not self._permit():
+            self.cancel.set()
+            return True
+        return False
+
+    def wait(self, seconds):
+        """Cancellable scenario delay, including expiry or revocation of its caller."""
+        if self._permit is None:
+            return self.cancel.wait(seconds)
+        end = time.monotonic() + seconds
+        while not self.cancelled():
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.cancel.wait(min(remaining, 0.1))
+        return True
+
+    def run(self, s, source="local", depth=0, *, permit=None):
         if source not in ("local", "voice", "phone", "model"):
             return "Отказано."
         if not s.strip() or len(s) > 4096 or depth > 2:
@@ -200,24 +222,32 @@ class Engine:
         if SECRET.search(s):
             return "Не обрабатываю возможные секреты."
         with self.lock:
-            if depth == 0:
-                self.cancel.clear()
-            s = activate(s, True)
-            if self.sleeping and clean(s) not in ("проснись", "пробудись"):
-                return ""
-            parts = self.split_sequence(s, source)
-            if len(parts) > 10:
-                return "Слишком много действий."
-            replies = []
-            for part in parts:
-                if self.cancel.is_set():
-                    if not replies or replies[-1] != "Отменено.":
-                        replies.append("Отменено.")
-                    break
-                replies.append(self.single(part, source, depth))
-                if self.sleeping:
-                    break
-            return "\n".join(filter(None, replies))
+            if depth:
+                return self._run(s, source, depth)
+            self.cancel.clear()
+            self._permit = permit
+            try:
+                return self._run(s, source, depth)
+            finally:
+                self._permit = None
+
+    def _run(self, s, source, depth):
+        s = activate(s, True)
+        if self.sleeping and clean(s) not in ("проснись", "пробудись"):
+            return ""
+        parts = self.split_sequence(s, source)
+        if len(parts) > 10:
+            return "Слишком много действий."
+        replies = []
+        for part in parts:
+            if self.cancelled():
+                if not replies or replies[-1] != "Отменено.":
+                    replies.append("Отменено.")
+                break
+            replies.append(self.single(part, source, depth))
+            if self.sleeping:
+                break
+        return "\n".join(filter(None, replies))
 
     def single(self, s, source, depth):
         sk, m = self.match(s)
@@ -274,17 +304,21 @@ class Engine:
                 sk.level, detail
             ):
                 return "Отменено."
-            if self.cancel.is_set():
+            if self.cancelled():
+                status = "отменено"
                 return "Отменено."
             if target:
                 focus(target)
             self.state("Выполнение")
             result = sk.fn(m) if name != "scenario" else sk.fn(m, source, depth)
-            status = (
-                "частично"
-                if name == "scenario" and "Не удалось" in result
-                else "готово"
-            )
+            status = "готово"
+            if name == "scenario":
+                if self.cancel.is_set():
+                    status = "отменено"
+                elif "Не удалось" in result or "Недоступно" in result:
+                    status = "частично"
+                elif result == "Условие не выполнено.":
+                    status = "пропущено"
             return result
         except InterruptedError:
             status = "отменено"

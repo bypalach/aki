@@ -102,6 +102,23 @@ def test_phone_browser(tmp_path):
             page.click("#mic")
             expect(page.locator("#answer")).to_have_text("63")
             assert len(seen) == 1
+            e.scenarios.save(
+                dict(
+                    name="Тест",
+                    phrases=["Проверка отмены"],
+                    steps=["ждать 10", "таймер на минуту"],
+                    reply="Готово",
+                    condition="Всегда",
+                    hotkey="",
+                )
+            )
+            page.fill("#text", "Проверка отмены")
+            page.click("#send button")
+            expect(page.locator("#stopCommand")).to_be_visible()
+            page.click("#stopCommand")
+            expect(page.locator("#answer")).to_contain_text("Отменено.")
+            expect(page.locator("#stopCommand")).to_be_hidden()
+            assert not e.db.rows("alarm")
             page.context.set_offline(True)
             page.click("#refresh")
             expect(page.locator("#answer")).to_contain_text("Связь с ПК потеряна")

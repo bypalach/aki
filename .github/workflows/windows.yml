@@ -20,6 +20,12 @@ jobs:
       - name: Test and build for personal use
         shell: pwsh
         run: ./installer/build.ps1 -Python (Get-Command python.exe).Source -UsePortableInno
+      - name: Check the extracted portable files
+        shell: pwsh
+        run: |
+          $Folder = Join-Path $env:RUNNER_TEMP ('AKI-portable-' + [guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath .\dist\AKI-portable-x64.zip -DestinationPath $Folder
+          & .\dist\AKI-Check.ps1 -AppDir (Join-Path $Folder 'AKI')
       - name: Test the installer on the disposable hosted runner
         shell: pwsh
         run: |
@@ -32,6 +38,7 @@ jobs:
           path: |
             dist/AKI-portable-x64.zip
             dist/AKI-source.zip
+            dist/AKI-Check.ps1
             dist/SHA256SUMS.txt
             dist/AKI-Setup.exe
             dist/AKI-Setup.exe.sha256

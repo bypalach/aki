@@ -180,6 +180,7 @@ class Window(QMainWindow):
         self.recent_voice = ("", 0)
         self.busy = False
         self.turn = 0
+        self.stopped_turn = -1
         self.live_span = None
         self.quitting = False
         self.tray = None
@@ -502,6 +503,7 @@ class Window(QMainWindow):
             self.entry.clear()
 
     def stop_work(self):
+        self.stopped_turn = self.turn
         self.engine.cancel.set()
         self.voice.stop()
         if self.microphone in ("record", "probe", "enroll", "once", "starting"):
@@ -577,10 +579,17 @@ class Window(QMainWindow):
             self.refresh()
 
         def perform():
-            with self.engine.lock:
-                if turn != self.turn:
-                    return ""
-                return self.engine.run(text, source)
+            # A phone command may still hold the lock. Stop must also apply
+            # to commands waiting to start and not just to the active worker.
+            return self.engine.run(
+                text,
+                source,
+                permit=lambda: (
+                    not self.quitting
+                    and turn == self.turn
+                    and turn != self.stopped_turn
+                ),
+            )
 
         self.job(
             perform,

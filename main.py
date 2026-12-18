@@ -5,6 +5,65 @@ from contextlib import closing
 from pathlib import Path
 
 
+def check_phone_stop(w, client, token):
+    """Exercise the live server against a timed scenario in the disposable DB."""
+    from concurrent.futures import ThreadPoolExecutor
+    import requests, threading, secrets
+
+    service = w.mobile
+    auth = {"Authorization": "Bearer " + token, "X-AKI-Request": secrets.token_hex(12)}
+    phrase = "проверка остановки"
+    w.scenarios.save(
+        dict(
+            name=phrase,
+            phrases=[phrase],
+            steps=["ждать 12", "таймер на пять минут"],
+            condition="Всегда",
+            reply="Готово",
+            hotkey="",
+        )
+    )
+    started = threading.Event()
+    wait = w.engine.wait
+
+    def observe(seconds):
+        started.set()
+        return wait(seconds)
+
+    def run():
+        with requests.Session() as second:
+            second.trust_env = False
+            second.verify = client.verify
+            return second.post(
+                service.url + "/command", data=phrase.encode(), headers=auth, timeout=15
+            )
+
+    w.engine.wait = observe
+    before = w.db.rows("alarm")
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(run)
+            try:
+                if not started.wait(6):
+                    raise RuntimeError("No active phone scenario")
+                client.post(
+                    service.url + "/cancel", headers=auth, timeout=5
+                ).raise_for_status()
+                response = work.result(timeout=5)
+                if (
+                    response.json()["answer"] != "Отменено."
+                    or w.db.rows("alarm") != before
+                ):
+                    raise RuntimeError("Phone command cancellation")
+            finally:
+                w.engine.cancel.set()
+    finally:
+        w.engine.wait = wait
+    service.sessions.revoke(service.sessions.key(token))
+    if client.post(service.url + "/status", headers=auth, timeout=5).status_code != 401:
+        raise RuntimeError("Session revocation")
+
+
 def smoke(app, output, models=None):
     from aki.ui import Window, PAGES
     from aki.storage import Store
@@ -112,7 +171,9 @@ def smoke(app, output, models=None):
                     )
                     if reply.json()["answer"] != "42":
                         raise RuntimeError("panel response")
-                log("OK HTTPS / pairing / command")
+                    log("OK HTTPS / pairing / command")
+                    check_phone_stop(w, client, token)
+                    log("OK HTTPS / cancel scenario / revoke phone")
             finally:
                 service.stop()
                 if service.thread:

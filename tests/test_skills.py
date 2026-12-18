@@ -241,3 +241,91 @@ def test_no_chaining_while_reading(e):
         == "план и открой браузер"
     )
     assert not e.desktop.mock_calls
+
+
+def test_named_folder_round_trip(e):
+    root = e.db.root / "Documents"
+    assert e.run("создай папку архив") == "Создано."
+    assert e.run("найди папку арх") == "архив"
+    (root / "план.txt").write_text("План на завтра", encoding="utf-8")
+    assert e.run("перемести файл план.txt в папку архив") == "Готово."
+    assert not (root / "план.txt").exists()
+    assert e.run("найди файл план") == "план.txt в папке архив"
+    assert e.run("прочитай файл план точка текст в папке архив") == "План на завтра"
+    assert e.run("переименуй файл план.txt в папке архив в проект.txt") == "Готово."
+    assert e.run("скопируй файл проект.txt в папке архив как копия.txt") == "Готово."
+    assert e.run("прочитай документ копия.txt") == "План на завтра"
+    assert (
+        e.run("перемести файл проект.txt в папке архив в основную папку") == "Готово."
+    )
+    assert e.run("найди файл проект") == "проект.txt"
+    assert e.run("найди файл проект в папке архив") == "Ничего не найдено."
+    assert e.run("скопируй файл копия.txt как копия.txt в папке архив") == "Готово."
+    assert e.run("найди файл копия") == "копия.txt\nкопия.txt в папке архив"
+    assert e.run("создай документ отчёт в папке архив") == "Создано."
+    assert (root / "архив" / "отчет.txt").is_file()
+    assert "Архив" in e.run("архивируй файл копия.txt в папке архив")
+    assert (root / "архив" / "копия.txt.zip").is_file()
+
+
+@pytest.mark.parametrize(
+    "bad_folder",
+    [
+        "..",
+        "вне/папки",
+        "чужая\\папка",
+        "архив в папке проект",
+        "отчёт.exe",
+        "nul",
+        "com1",
+        "кон:поток",
+    ],
+)
+def test_disallow_folder_escape(e, bad_folder):
+    assert e.run(f"создай документ проверка в папке {bad_folder}").startswith(
+        "Не удалось"
+    )
+    assert not list((e.db.root / "Documents").iterdir())
+
+
+def test_folder_permissions(e):
+    root = e.db.root / "Documents"
+    folder = root / "работа"
+    folder.mkdir()
+    (folder / "запись.txt").write_text("Личное", encoding="utf-8")
+    assert e.run("найди файл запись", "phone").startswith("Недоступно")
+    assert e.run("прочитай файл запись.txt в папке работа", "phone").startswith(
+        "Недоступно"
+    )
+    e.confirm = lambda *_: False
+    assert e.run("удали файл запись.txt в папке работа") == "Отменено."
+    assert (folder / "запись.txt").read_text(encoding="utf-8") == "Личное"
+
+
+def test_skip_linked_folders(e, monkeypatch):
+    from aki import files
+
+    root = e.db.root / "Documents"
+    real = root / "внешняя"
+    real.mkdir()
+    (real / "данные.txt").write_text("Скрыто", encoding="utf-8")
+    original = files.linked
+    monkeypatch.setattr(files, "linked", lambda path: path == real or original(path))
+    assert e.run("найди файл данные") == "Ничего не найдено."
+    assert "Ссылки запрещены" in e.run("прочитай файл данные.txt в папке внешняя")
+    assert "Ссылки запрещены" in e.run("создай документ копия в папке внешняя")
+    assert not (real / "копия.txt").exists()
+
+
+def test_copy_failure_leaves_no_partial_file(e, monkeypatch):
+    root = e.db.root / "Documents"
+    (root / "план.txt").write_text("Данные", encoding="utf-8")
+
+    def broken(src, dest):
+        dest.write(src.read(2))
+        raise OSError("storage")
+
+    monkeypatch.setattr("aki.files.shutil.copyfileobj", broken)
+    assert "Не удалось" in e.run("скопируй файл план.txt как дубль.txt")
+    assert not (root / "дубль.txt").exists()
+    assert (root / "план.txt").read_text(encoding="utf-8") == "Данные"

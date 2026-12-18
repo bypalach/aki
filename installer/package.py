@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import tomllib
 from pathlib import Path
 import zipfile
 
@@ -93,6 +94,35 @@ def write_hashes(path, files):
     path.write_text("".join(lines), encoding="utf-8")
 
 
+def verifier(path, entries):
+    """Create a standalone, read-only checker for a particular Windows build."""
+    template = (ROOT / "installer/verify-files.ps1").read_text(encoding="utf-8")
+    release = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    files = {}
+    for file, name in entries:
+        if (
+            not name
+            or name.startswith("/")
+            or ".." in name.split("/")
+            or any(c in name for c in "\\:'\t\r\n\0")
+            or name.casefold() in files
+        ):
+            raise ValueError(f"Unexpected path in verifier: {name!r}")
+        with file.open("rb") as stream:
+            sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        files[name.casefold()] = f"{sha}  {name}"
+    if "aki.exe" not in files or template.count("@@FILE_HASHES@@") != 1:
+        raise ValueError("Missing AKI executable or script template")
+    content = "\n".join(files[name] for name in sorted(files))
+    script = template.replace("@@VERSION@@", release).replace(
+        "@@FILE_HASHES@@", content
+    )
+    # Windows PowerShell 5.1 uses a non-Unicode code page without a BOM.
+    path.write_text(script, encoding="utf-8-sig", newline="\r\n")
+
+
 def build(dest, source_only=False):
     dest.mkdir(parents=True, exist_ok=True)
     docs = list(items(ROOT, documents()))
@@ -108,8 +138,11 @@ def build(dest, source_only=False):
     if not setup.is_file():
         raise FileNotFoundError(setup.name)
     portable = dest / "AKI-portable-x64.zip"
-    archive(portable, [*docs, *items(installation, ("**/*",))])
-    write_hashes(dest / "SHA256SUMS.txt", [setup, portable, source])
+    entries = [*docs, *items(installation, ("**/*",))]
+    archive(portable, entries)
+    script = dest / "AKI-Check.ps1"
+    verifier(script, entries)
+    write_hashes(dest / "SHA256SUMS.txt", [setup, portable, source, script])
 
 
 if __name__ == "__main__":

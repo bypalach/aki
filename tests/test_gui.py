@@ -441,3 +441,19 @@ def test_stop_probe_and_preserve_draft(qtbot, tmp_path, monkeypatch):
     assert w.voice.cancel.is_set() and w.db.get("hard_mute")
     w.event_received("mic", "off")
     assert "без результата" in w.probe_info.text() and w.probe_button.isEnabled()
+
+
+def test_stop_cancels_local_command_queued_behind_phone(qtbot, tmp_path):
+    w = Window(Store(tmp_path), boot=False)
+    qtbot.addWidget(w)
+    # Simulate a long-running request holding the serial command lock.
+    with w.engine.lock:
+        w.submit("поставь таймер на пять минут")
+        assert w.busy
+        w.stop_work()
+    qtbot.waitUntil(lambda: not w.busy, timeout=2500)
+    assert w.reply.text() == "Отменено."
+    assert not w.db.rows("alarm")
+    w.submit("посчитай 3*7")
+    qtbot.waitUntil(lambda: not w.busy)
+    assert w.reply.text() == "21"

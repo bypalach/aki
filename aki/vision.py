@@ -3,7 +3,7 @@
 import base64, io, os
 from contextlib import closing
 from .models import CAT, digest
-from .files import target
+from .files import locate
 
 
 def encode(image):
@@ -65,7 +65,7 @@ def install(e):
     def image(m):
         from PIL import Image
 
-        p = target(e.db.root / "Documents", m[1])
+        p = locate(e.db.root / "Documents", m[1])
         if p.suffix not in (".png", ".jpg", ".jpeg"):
             raise ValueError("Выберите PNG или JPEG.")
         with Image.open(p) as im:
