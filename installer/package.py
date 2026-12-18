@@ -11,6 +11,7 @@ DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md")
 SOURCE = (
     ".github/workflows/windows.yml",
     ".gitignore",
+    ".gitattributes",
     "pyproject.toml",
     "requirements-win311.txt",
     "main.py",
