@@ -47,6 +47,7 @@ from .models import (
     import_gguf,
     install as download_model,
 )
+from .offline import bundled, zip_keys
 from .speech_pack import install_pack
 from .giga_pack import install_archive
 from .transcript_ui import BASIC, KEY as TRANSCRIBER, Transcripts
@@ -1225,7 +1226,7 @@ class Window(QMainWindow):
         )
         l.addWidget(self.probe_info)
         l.addWidget(label("СИНТЕЗ", "tag"))
-        self.pref(6, "Озвучивать ответы", "speak", False)
+        self.speak_option = self.pref(6, "Озвучивать ответы", "speak", False)
         self.speaker_choice = self.pref(
             6,
             "Голос",
@@ -1435,7 +1436,7 @@ class Window(QMainWindow):
         l = self.pages[9]
         l.addWidget(
             label(
-                "Модели загружаются отдельно. Повторный запуск продолжит прерванную загрузку.",
+                "Для команд нужен голосовой набор. Для чата выберите одну Qwen3. GigaAM улучшает диктовку и расшифровку WAV.",
                 "muted",
                 True,
             )
@@ -1444,17 +1445,19 @@ class Window(QMainWindow):
         self.needs_repair = set()
         self.downloading = False
         self.model_status = label("", "muted", True)
+        self.model_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.pack_button = button(
             "Скачать голосовой набор", lambda: self.download(SPEECH_PACK), "action"
         )
         self.local_pack_button = button("Из архива", self.select_speech_pack)
         self.local_pack_button.setToolTip(
-            "Установить голосовой ZIP или дополнительную GigaAM v4 из tar.bz2 без сети"
+            "Голосовой набор AKI, оригинальный ZIP Vosk или GigaAM v4 в tar.bz2"
         )
         self.gguf_button = button("Из GGUF", self.select_gguf)
         self.gguf_button.setToolTip(
             "Установить скачанный файл Qwen или проектор из каталога AKI"
         )
+        self.voice_next = button("Настроить голос и профиль", lambda: self.navigate(6), "chip")
         self.use_model = button("", self.use_verified_model, "chip")
         self.use_model.hide()
         self.cancel_download = threading.Event()
@@ -1467,6 +1470,7 @@ class Window(QMainWindow):
         l.addLayout(self.model_actions)
         l.addWidget(self.model_status)
         l.addWidget(self.use_model)
+        l.addWidget(self.voice_next)
         self.progress = QProgressBar()
         self.progress.setValue(0)
         l.addWidget(self.progress)
@@ -1567,7 +1571,7 @@ class Window(QMainWindow):
         )[0]
         if path:
             self.download(
-                GIGA if path.lower().endswith(".tar.bz2") else SPEECH_PACK,
+                GIGA if path.lower().endswith(".tar.bz2") else zip_keys(Path(path)),
                 archive=Path(path),
             )
 
@@ -1609,6 +1613,8 @@ class Window(QMainWindow):
         self.choose_models_button.setEnabled(True)
         self.default_models_button.setEnabled(True)
         self.pause_button.setText("Приостановить")
+        self.voice_next.setVisible(all(valid(self.voice.root, key) and key not in self.needs_repair for key in SPEECH_PACK))
+        self.pack_button.setText("Установить речь без сети" if bundled(SPEECH_PACK) else "Скачать голосовой набор")
         for k, b in self.model_buttons.items():
             exists = valid(self.voice.root, k)
             b.setText(
@@ -1616,7 +1622,7 @@ class Window(QMainWindow):
                 if k in self.needs_repair
                 else "Проверить"
                 if exists
-                else "Скачать"
+                else "Из комплекта" if bundled((k,)) else "Скачать"
             )
             b.setEnabled(True)
         if not self.model_status.text():
@@ -1634,6 +1640,15 @@ class Window(QMainWindow):
             and keys[0] not in self.needs_repair
             and valid(self.voice.root, keys[0])
         )
+        if not verify_only and not archive and not gguf:
+            media = bundled(keys)
+            if media:
+                if media.suffix.lower() == ".gguf":
+                    gguf = media
+                else:
+                    archive = media
+                    if set(keys) <= set(SPEECH_PACK):
+                        keys = SPEECH_PACK
         self.downloading = True
         self.pack_button.setEnabled(False)
         self.local_pack_button.setEnabled(False)
@@ -1650,11 +1665,20 @@ class Window(QMainWindow):
         self.model_status.setText("Проверяю файлы…")
         total = sum(CAT[k].size for k in keys)
 
+        failures = {}
         def transfer():
             if verify_only:
                 return valid(self.voice.root, keys[0], full=True)
             done = 0
             last = -1
+
+            current = keys[0] if keys else "GGUF"
+            source = "Установка с диска" if archive or gguf else "Проверка"
+            def notice(text):
+                nonlocal source
+                source = text
+                message = f"{current}   ·   {text}"
+                self.bus.post.emit(lambda: self.model_status.setText(message))
 
             def progress(n, size):
                 nonlocal last
@@ -1664,25 +1688,36 @@ class Window(QMainWindow):
                         if archive or gguf
                         else "Загрузка приостановлена. Продолжите кнопкой скачивания."
                     )
-                pct = n * 100 // size if archive or gguf else (done + n) * 100 // total
+                pct = n * 100 // size if archive or gguf else (done + n * CAT[current].size // size) * 100 // total
+                pct = min(99, pct)
                 if pct != last:
                     last = pct
                     self.bus.post.emit(lambda: self.progress.setValue(pct))
+                    if not archive and not gguf:
+                        text = f"{current}   ·   {source}   ·   {n * 100 // size}%"
+                        self.bus.post.emit(lambda: self.model_status.setText(text))
+
+            progress.notice = notice
 
             if gguf:
                 return import_gguf(self.voice.root, gguf, progress)
             if archive:
                 if keys == (GIGA,):
                     return install_archive(self.voice.root, archive, progress)
+                if len(keys) == 1:
+                    return download_model(self.voice.root, keys[0], progress, source=archive)
                 return install_pack(self.voice.root, archive, progress)
             for key in keys:
+                current = key
+                notice("Проверка")
                 progress(0, CAT[key].size)
-                self.bus.post.emit(
-                    lambda name=key: self.model_status.setText(
-                        "Проверка и загрузка   •   " + name
-                    )
-                )
-                download_model(self.voice.root, key, progress)
+                try:
+                    download_model(self.voice.root, key, progress)
+                except InterruptedError:
+                    raise
+                except (ValueError, OSError) as exc:
+                    failures[key] = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к сети и папке моделей."
+                    continue
                 done += CAT[key].size
 
         def fail(msg):
@@ -1690,7 +1725,8 @@ class Window(QMainWindow):
             self.model_status.setText(msg)
             if not self.cancel_download.is_set():
                 self.progress.setValue(0)
-                self.error(msg)
+                self.set_state("Ошибка")
+                self.error_timer.start(2000)
 
         def finished(result):
             if verify_only and not result:
@@ -1699,8 +1735,14 @@ class Window(QMainWindow):
                     f"{keys[0]} • SHA-256 не совпадает. Для повторной загрузки нажмите «Восстановить»."
                 )
                 return
-            ready = (result,) if gguf else keys
+            ready = (result,) if gguf else tuple(k for k in keys if k not in failures)
             self.needs_repair.difference_update(ready)
+            if failures:
+                prefix = "Проверено по SHA-256 · " + ", ".join(ready) + ". " if ready else ""
+                first = next(iter(failures.values()))
+                hint = "«Из GGUF»" if keys[0].startswith("Qwen") or keys[0] == "Проектор VL" else "«Из архива»"
+                fail(prefix + "Не установлено · " + ", ".join(failures) + ". " + first + " Для установки без сети нажмите " + hint + ".")
+                return
             self.models_ready()
             self.progress.setValue(100)
             self.model_status.setText("Проверено по SHA-256   •   " + ", ".join(ready))

@@ -4,7 +4,9 @@ from dataclasses import dataclass
 import hashlib, os, shutil, tempfile, zipfile, threading, time
 from .asr_manifest import FILES, GIGA_PACKAGE
 from pathlib import Path
-import requests
+import requests as requests  # compatibility for clients patching the transport
+from .transfers import download as download, fetch
+from .sources import urls_for
 
 
 @dataclass(frozen=True)
@@ -172,50 +174,6 @@ def valid(root, key, *, full=False):
         return False
 
 
-def download(url, path, size, sha, progress=lambda *_: None):
-    partial = path.with_suffix(path.suffix + ".part")
-    if partial.is_symlink() or (
-        partial.exists() and (not partial.is_file() or partial.stat().st_nlink != 1)
-    ):
-        raise ValueError("Не удалось проверить временный файл загрузки.")
-    offset = partial.stat().st_size if partial.exists() else 0
-    if offset > size:
-        partial.unlink()
-        offset = 0
-    if shutil.disk_usage(path.parent).free < size - offset:
-        raise ValueError("Недостаточно места.")
-    if offset < size:
-        with requests.get(
-            url,
-            stream=True,
-            headers={"Range": f"bytes={offset}-", "Accept-Encoding": "identity"}
-            if offset
-            else {},
-            timeout=(10, 60),
-        ) as r:
-            r.raise_for_status()
-            if r.status_code == 206:
-                if not r.headers.get("Content-Range", "").startswith(
-                    f"bytes {offset}-"
-                ):
-                    raise ValueError("Неверный диапазон.")
-            else:
-                offset = 0
-            with partial.open("ab" if offset else "wb") as f:
-                for chunk in r.iter_content(262144):
-                    offset += len(chunk)
-                    if offset > size:
-                        raise ValueError("Превышен размер загрузки.")
-                    f.write(chunk)
-                    progress(offset, size)
-    if offset != size:
-        raise ValueError("Загрузка прервана. Повторите для продолжения.")
-    if digest(partial) != sha:
-        partial.unlink()
-        raise ValueError("SHA-256 не совпадает. Файл удалён.")
-    partial.replace(path)
-
-
 _lock = threading.Lock()
 
 
@@ -232,16 +190,29 @@ def _publish(stage, dest):
         raise
 
 
-def install(root, key, progress=lambda *_: None):
+def install(root, key, progress=lambda *_: None, *, source=None):
+    """Optional direct import of an original Vosk ZIP, never an arbitrary archive."""
     if key == GIGA:
         from .giga_pack import install_archive
 
-        return install_archive(root, progress=progress)
+        return install_archive(root, source=source, progress=progress)
     with _lock:
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         m = CAT[key]
         dest = root / m.file
+        if source is not None:
+            source = Path(source)
+            local_directory(source.parent)
+            if (
+                key not in ("Речь RU", "Диктор Vosk")
+                or source.is_symlink()
+                or not source.is_file()
+                or dest.resolve() in source.resolve().parents
+                or source.stat().st_size != m.size
+                or digest(source) != m.sha
+            ):
+                raise ValueError("Нужен полный оригинальный ZIP Vosk из каталога AKI.")
         if valid(root, key, full=True):
             progress(m.size, m.size)
             return dest
@@ -251,8 +222,12 @@ def install(root, key, progress=lambda *_: None):
             )
         archive = m.file in FILES
         path = dest.with_name(m.file + ".zip") if archive else dest
-        if not (archive and path.is_file() and digest(path) == m.sha):
-            download(m.url, path, m.size, m.sha, progress)
+        if source is not None:
+            path = source
+        elif path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Проверьте путь модели. Ссылки и папки не заменяются.")
+        elif not (archive and path.is_file() and digest(path) == m.sha):
+            fetch(urls_for(key, m), path, m.size, m.sha, progress)
         if archive:
             unpacked = sum(item[0] for item in FILES[m.file].values())
             if shutil.disk_usage(root).free < unpacked:
@@ -269,7 +244,9 @@ def install(root, key, progress=lambda *_: None):
                 if not valid(temp, key, full=True):
                     raise ValueError("Ошибка целостности распакованной модели.")
                 _publish(Path(temp) / m.file, dest)
-            path.unlink()
+            if source is None:
+                path.unlink()
+            progress(m.size, m.size)
         return dest
 
 

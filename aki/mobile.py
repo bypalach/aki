@@ -28,19 +28,63 @@ def private(s):
         return False
 
 
-def addresses():
+def adapters():
+    """Show only active LAN interfaces. Avoid making a VPN/VM the first choice."""
     import psutil
 
-    return list(
-        dict.fromkeys(
-            a.address
-            for items in psutil.net_if_addrs().values()
-            for a in items
-            if a.family == socket.AF_INET
-            and private(a.address)
-            and not a.address.startswith("127.")
+    stats = psutil.net_if_stats()
+    found = {}
+    for name, items in psutil.net_if_addrs().items():
+        if name in stats and not stats[name].isup:
+            continue
+        virtual = bool(
+            re.search(
+                r"vpn|hyper-v|vEthernet|virtual|vmware|wireguard|tailscale|zerotier|hamachi|wsl|docker|tunnel|^tun|^tap|loopback|vbox",
+                name,
+                re.I,
+            )
         )
-    )
+        for item in items:
+            ip = item.address
+            if (
+                item.family == socket.AF_INET
+                and private(ip)
+                and not ip.startswith("127.")
+            ):
+                found.setdefault(ip, (virtual, name))
+    return [(ip, found[ip][1]) for ip in sorted(found, key=lambda ip: found[ip][0])]
+
+
+def addresses():
+    return [ip for ip, _ in adapters()]
+
+
+def check_page(ip, port, certfile):
+    """Verify the exact listener, leaf certificate, host header and packaged HTML.
+
+    Make a direct connection. System HTTP proxies must not handle LAN secrets.
+    """
+    import ssl
+    from http.client import HTTPSConnection
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    context.load_verify_locations(cafile=certfile)
+    connection = HTTPSConnection(ip, port, timeout=4, context=context)
+    try:
+        connection.request("GET", "/")
+        reply = connection.getresponse()
+        html = reply.read(128 * 1024)
+        if (
+            reply.status != 200
+            or reply.headers.get_content_type() != "text/html"
+            or b'id="pair"' not in html
+            or b'id="main"' not in html
+            or b"/ready" not in html
+        ):
+            raise ValueError("Нет страницы сопряжения.")
+    finally:
+        connection.close()
 
 
 def tls(root, ip):
@@ -222,6 +266,18 @@ def app_for(owner):
             Path(__file__).with_name("phone.html").read_text(encoding="utf-8")
         )
 
+    @app.post("/ready")
+    async def ready(req: Request):
+        # A page being fetched (e.g. QR preview) is not proof that its JS ran.
+        if (
+            req.headers.get("origin") != owner.url
+            or req.headers.get("x-aki-page") != "1"
+        ):
+            raise HTTPException(403)
+        if req.client.host != owner.ip:
+            owner.page_seen.set()
+        return {"ok": True}
+
     @app.post("/pair")
     async def pair(req: Request):
         pin = (await body(req, 12)).decode("ascii", "replace")
@@ -319,6 +375,7 @@ class Mobile:
         self.sessions = Sessions()
         self.server = None
         self.cancel = threading.Event()
+        self.page_seen = threading.Event()
         self.thread = None
         self.notifications = deque(maxlen=10)
         self.voice_slot = threading.Lock()
@@ -362,6 +419,8 @@ class Mobile:
         if self.thread and self.thread.is_alive():
             raise ValueError("Панель уже запущена.")
         self.cancel.clear()
+        self.page_seen.clear()
+        self.ip = ip
         self.host = f"{ip}:{port}"
         self.url = "https://" + self.host
         opts, self.fingerprint = tls(self.w.db.root, ip)
@@ -384,6 +443,15 @@ class Mobile:
             if self.cancel.is_set():
                 break
             if self.server.started:
+                try:
+                    check_page(ip, port, opts["ssl_certfile"])
+                except Exception as exc:
+                    self.stop()
+                    raise RuntimeError(
+                        "Панель не прошла локальную проверку HTTPS. Проверьте сертификат и файл phone.html."
+                    ) from exc
+                if self.cancel.is_set():
+                    break
                 return self.sessions.issue()
             if not self.thread.is_alive():
                 break
@@ -394,38 +462,95 @@ class Mobile:
     def stop(self):
         self.cancel.set()
         self.sessions.revoke()
+        self.page_seen.clear()
         if self.server:
             self.server.should_exit = True
 
 
+def qr_bytes(url):
+    """Integer module scale and a four-module quiet zone, without a pairing secret."""
+    import io, qrcode
+
+    code = qrcode.QRCode(box_size=6, border=4)
+    code.add_data(url)
+    code.make(fit=True)
+    buf = io.BytesIO()
+    code.make_image().save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def panel(w):
     from .ui import row, label, button
-    from PySide6.QtWidgets import QComboBox, QListWidget
+    from .lan import firewall, PORT
+    from PySide6.QtWidgets import (
+        QApplication,
+        QComboBox,
+        QListWidget,
+        QMessageBox,
+        QSizePolicy,
+    )
     from PySide6.QtGui import QPixmap
     from PySide6.QtCore import Qt
-    import qrcode, io
+    import sys
 
     w.mobile = service = Mobile(w)
     l = w.pages[8]
     ips = QComboBox()
-    ips.addItems(addresses())
+    ips.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    ips.setMinimumContentsLength(17)
+    ips.setAccessibleName("Адрес компьютера в домашней сети")
     qr = label()
-    details = label(
-        "Панель выключена. Используйте только доверенную домашнюю сеть.", "muted", True
-    )
-    code = label("", "title")
+    qr.setAccessibleName("QR-код локального HTTPS-адреса")
+    details = label("", "muted", True)
+    details.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    code = label("", "title", True)
+    status_text = label("Пульт выключен", "tag", True)
+
+    address = label()
     sessions = QListWidget()
+    sessions.setMaximumHeight(100)
+    sessions.setMinimumHeight(70)
+    help_text = label(
+        "Подключите телефон и ПК к одной домашней сети. Выберите Wi-Fi или Ethernet на ПК, затем включите HTTPS. На телефоне откройте QR-код в Safari или Chrome.",
+        "muted",
+        True,
+    )
+    l.addWidget(help_text)
+
+    def reload_ips():
+        selected = ips.currentData() or w.db.get("lan_address", "")
+        ips.clear()
+        for ip, name in adapters():
+            ips.addItem(f"{name}   ·   {ip}", ip)
+        ips.setCurrentIndex(max(0, ips.findData(selected)))
+        start.setEnabled(ips.count() > 0)
+        if not ips.count():
+            status_text.setText(
+                "Нет активного IPv4. Подключите домашнюю сеть и обновите список."
+            )
+        else:
+            status_text.setText("Пульт выключен")
 
     def refresh():
         active = service.sessions.current()
-        if [sessions.item(i).data(Qt.UserRole) for i in range(sessions.count())] == [
+        if [sessions.item(i).data(Qt.UserRole) for i in range(sessions.count())] != [
             key for key, _ in active
         ]:
-            return
-        sessions.clear()
-        for key, ip in active:
-            sessions.addItem(ip + "   •   " + key[:8])
-            sessions.item(sessions.count() - 1).setData(Qt.UserRole, key)
+            sessions.clear()
+            for key, ip in active:
+                sessions.addItem(ip + "   •   " + key[:8])
+                sessions.item(sessions.count() - 1).setData(Qt.UserRole, key)
+            if active:
+                sessions.setCurrentRow(0)
+        revoke_button.setEnabled(bool(active))
+        if renew.isEnabled():
+            status_text.setText(
+                "Пульт подключён"
+                if active
+                else "Страница открыта · введите код на телефоне"
+                if service.page_seen.is_set()
+                else "HTTPS проверен на ПК · ожидаю телефон"
+            )
 
     def heartbeat():
         if not renew.isEnabled():
@@ -437,7 +562,7 @@ def panel(w):
         seconds = service.sessions.remaining()
         if seconds:
             code.setText(
-                f"Код   {service.sessions.pin}   •   {seconds // 60}:{seconds % 60:02}"
+                f"Код   {service.sessions.pin}   ·   {seconds // 60}:{seconds % 60:02}"
             )
         else:
             code.setText("Код использован или истёк")
@@ -450,51 +575,136 @@ def panel(w):
             service.sessions.revoke(item.data(Qt.UserRole))
             refresh()
 
-    def issued(pin):
+    def issued(_pin):
         if service.cancel.is_set():
             return
-        code.setText("Код   " + pin + "   •   3:00")
+        w.db.set("lan_address", service.ip)
+        address.setText(service.url)
+        # Group the fingerprint so narrow displays can wrap it without truncation.
+        fp = service.fingerprint.split(":")
         details.setText(
-            service.url
-            + "\nСверьте SHA-256 сертификата перед вводом кода.\n"
-            + service.fingerprint
+            "Сверьте SHA-256 сертификата перед вводом кода.\n"
+            + "  ".join(":".join(fp[i : i + 4]) for i in range(0, len(fp), 4))
         )
-        buf = io.BytesIO()
-        qrcode.make(service.url).save(buf, format="PNG")
         pix = QPixmap()
-        pix.loadFromData(buf.getvalue())
-        qr.setPixmap(pix.scaled(172, 172))
+        pix.loadFromData(qr_bytes(service.url))
+        qr.setPixmap(pix)
+        pair_row.show()
         start.setEnabled(False)
         renew.setEnabled(True)
+        stop.setEnabled(True)
+        heartbeat()
+
+    def failed(msg):
+        disable()
+        w.error(msg)
 
     def enable():
-        ip = ips.currentText()
-        if not ip:
-            return w.error("Не найден IPv4 домашней сети.")
+        ip = ips.currentData()
+        if not ip or ip not in addresses():
+            reload_ips()
+            return w.error("Адрес изменился. Выберите активную сеть.")
         start.setEnabled(False)
-        w.job(
-            lambda: service.start(ip),
-            issued,
-            lambda s: (w.error(s), start.setEnabled(True)),
-        )
+        ips.setEnabled(False)
+        rescan.setEnabled(False)
+        status_text.setText("Проверяю страницу по HTTPS…")
+        w.job(lambda: service.start(ip, PORT), issued, failed)
 
     def disable():
         service.stop()
+        pair_row.hide()
         qr.clear()
         code.clear()
-        details.setText("Панель выключена.")
-        start.setEnabled(True)
+        details.clear()
+        address.clear()
+        ips.setEnabled(True)
+        rescan.setEnabled(True)
         renew.setEnabled(False)
+        stop.setEnabled(False)
+        reload_ips()
         refresh()
 
     start = button("Включить HTTPS", enable, "action")
+    rescan = button("Обновить сети", reload_ips)
     renew = button("Новый код", lambda: issued(service.sessions.issue()))
     renew.setEnabled(False)
-    l.addWidget(row(ips, start, renew, button("Отключить", disable), None))
-    l.addWidget(row(qr, code, None))
+    stop = button("Отключить", disable)
+    stop.setEnabled(False)
+    copy_address = button(
+        "Копировать адрес",
+        lambda: QApplication.clipboard().setText(service.url),
+        "chip",
+    )
+    revoke_button = button("Отозвать доступ", revoke)
+    revoke_button.setEnabled(False)
+    l.addWidget(row(ips, rescan, start))
+    l.addWidget(row(status_text, renew, stop))
+    from .ui import column
+    from PySide6.QtWidgets import QWidget
+
+    connect_card = QWidget()
+    connect_layout = column(connect_card)
+    connect_layout.addWidget(code)
+    connect_layout.addWidget(address)
+    connect_layout.addWidget(row(copy_address, None))
+    pair_row = row(qr, connect_card)
+    pair_row.hide()
+    l.addWidget(pair_row)
     l.addWidget(details)
+    l.addWidget(
+        label(
+            "Страница не открывается? Введите полный адрес с https:// и портом вручную. Проверьте, что телефон видит ПК в той же сети, без гостевой изоляции и VPN. На ПК нужен частный профиль сети.",
+            "muted",
+            True,
+        )
+    )
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+
+        def change_rule(remove):
+            ip = ips.currentData()
+            if not ip:
+                return w.error("Выберите локальный адрес.")
+            question = (
+                f"Удалить правило AKI для {ip}:{PORT}?"
+                if remove
+                else f"Разрешить входящие подключения к этому AKI.exe на {ip}:{PORT} по TCP только из локальной подсети в частном профиле Windows?\n\nПравило останется после остановки пульта. Для удаления используйте «Убрать правило»."
+            )
+            if (
+                QMessageBox.question(
+                    w,
+                    "Брандмауэр Windows",
+                    question + "\n\nWindows запросит подтверждение.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+
+            def finish(text):
+                rules.setEnabled(True)
+                result.setText(text)
+
+            rules.setEnabled(False)
+            w.job(
+                lambda: firewall(ip, remove),
+                lambda _: finish(
+                    "Правило удалено."
+                    if remove
+                    else "Правило добавлено. Откройте адрес на телефоне ещё раз."
+                ),
+                finish,
+            )
+
+        rules = row(
+            button("Разрешить в частной сети", lambda: change_rule(False)),
+            button("Убрать правило", lambda: change_rule(True)),
+            None,
+        )
+        result = label("", "muted", True)
+        l.addWidget(rules)
+        l.addWidget(result)
     l.addWidget(label("АВТОРИЗОВАННЫЕ СЕАНСЫ", "tag"))
     l.addWidget(sessions)
-    l.addWidget(
-        row(button("Обновить список", refresh), button("Отозвать доступ", revoke), None)
-    )
+    l.addWidget(row(button("Обновить список", refresh), revoke_button, None))
+    reload_ips()

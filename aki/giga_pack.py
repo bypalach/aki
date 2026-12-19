@@ -6,8 +6,52 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from .sources import GIGA_REV
+from .transfers import TransferError, _notice, fetch
 from .asr_manifest import FILES, GIGA_PACKAGE
 from .models import CAT, GIGA, _lock, _publish, digest, download, local_directory, valid
+
+
+def _components(root, dest, progress):
+    """A second distribution of the exact same five graphs/data files.
+
+    The extracted directory remains private until every member is verified.
+    Completed members and .part files survive cancellation or a network outage.
+    """
+    cache = root / ".giga-download"
+    stage = cache / dest.name
+    for folder in (cache, stage):
+        if folder.is_symlink() or folder.resolve().parent != folder.parent.resolve():
+            raise ValueError("Проверьте временную папку GigaAM.")
+        folder.mkdir(exist_ok=True)
+    files = FILES[dest.name]
+    total = sum(n for n, _ in files.values())
+    finished = 0
+    base = f"https://huggingface.co/csukuangfj/{GIGA_PACKAGE}/resolve/{GIGA_REV}/"
+    for file, (size, sha) in files.items():
+        path = stage / file
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Проверьте временные файлы GigaAM.")
+        progress(finished, total)
+        if not path.is_file() or path.stat().st_size != size or digest(path) != sha:
+            _notice(progress, "Резервный источник · Hugging Face · " + file)
+            fetch(
+                (base + file,),
+                path,
+                size,
+                sha,
+                lambda n, _: progress(finished + n, total),
+            )
+        finished += size
+    if not valid(cache, GIGA, full=True):
+        raise ValueError("Проверка файлов GigaAM не пройдена.")
+    progress(total, total)
+    _publish(stage, dest)
+    try:
+        cache.rmdir()
+    except OSError:
+        pass
+    return dest
 
 
 def install_archive(root, source=None, progress=lambda *_: None):
@@ -37,13 +81,17 @@ def install_archive(root, source=None, progress=lambda *_: None):
                 and path.stat().st_size == model.size
                 and digest(path) == model.sha
             ):
-                download(
-                    model.url,
-                    path,
-                    model.size,
-                    model.sha,
-                    lambda n, s: progress(n * 75 // 100, s),
-                )
+                _notice(progress, "Загрузка · GitHub")
+                try:
+                    download(
+                        model.url,
+                        path,
+                        model.size,
+                        model.sha,
+                        lambda n, s: progress(n * 75 // 100, s),
+                    )
+                except TransferError:
+                    return _components(root, dest, progress)
         if not path.is_file() or path.stat().st_size != model.size:
             raise ValueError("Нужен полный архив GigaAM v4 в формате tar.bz2.")
         if offline and dest.resolve() in path.resolve().parents:
