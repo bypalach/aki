@@ -20,12 +20,46 @@ def selected_device(db, sd, direction):
     """Fail closed if a hotplug changed the meaning of a stored PortAudio index."""
     index = db.get(direction)
     expected = db.get(direction + "_name")
-    data = sd.query_devices(index, direction)
+    try:
+        data = sd.query_devices(index, direction)
+    except Exception as exc:
+        what = "микрофон" if direction == "input" else "выход звука"
+        raise ValueError(
+            f"Не найден {what}. Выберите устройство в разделе «Голос» и проверьте параметры звука Windows."
+        ) from exc
     if index is not None and expected and data["name"] != expected:
         raise ValueError(
             "Устройство изменилось. Выберите его заново в разделе «Голос»."
         )
-    return index, int(data["default_samplerate"])
+    rate = int(data["default_samplerate"])
+    if rate < 8000:
+        raise ValueError("Проверьте частоту устройства в параметрах звука Windows.")
+    return index, rate
+
+
+def microphone(sd, device, rate, block):
+    """Open the selected endpoint, including stereo-only Windows drivers."""
+    for channels in (1, 2):
+        try:
+            return sd.InputStream(
+                device=device,
+                samplerate=rate,
+                channels=channels,
+                dtype="float32",
+                blocksize=block,
+            )
+        except Exception as exc:
+            if channels == 2:
+                raise ValueError(
+                    "Windows не открыла микрофон. Разрешите доступ для классических приложений, закройте программы с монопольным доступом и выберите другой вход в разделе «Голос»."
+                ) from exc
+
+
+def mono(data):
+    # Prefer the stronger channel on stereo devices, including right-only mics.
+    if data.shape[1] == 1:
+        return data[:, 0]
+    return data[:, int(np.argmax(np.mean(data**2, axis=0)))]
 
 
 def resample(x, rate, target=16000):
@@ -303,19 +337,15 @@ class Voice:
         try:
             import sounddevice as sd
 
-            detector = vad(self.root)
+            detector = None if mode == "level" else vad(self.root)
             if self.cancel.is_set():
                 return
             device, rate = selected_device(self.db, sd, "input")
             block = round(rate * 512 / 16000)
-            with sd.InputStream(
-                device=device,
-                samplerate=rate,
-                channels=1,
-                dtype="float32",
-                blocksize=block,
-            ) as stream:
+            with microphone(sd, device, rate, block) as stream:
                 self.notify("mic", mode)
+                if mode == "level":
+                    return self.check_input(stream, rate, block)
                 until = time.monotonic() + 18
                 overlap = False
                 while not self.cancel.is_set():
@@ -332,7 +362,7 @@ class Voice:
                         continue
                     if speaking and mode != "continuous":
                         continue
-                    x = resample(x[:, 0], rate)[:512]
+                    x = resample(mono(x), rate)[:512]
                     self.meter(spectrum(x))
                     detector.accept_waveform(x)
                     if not detector.empty():
@@ -368,6 +398,37 @@ class Voice:
             self.notify("error", f"Микрофон • {e}")
         finally:
             self.notify("mic", "off")
+
+    def check_input(self, stream, rate, block):
+        maximum = 0
+        for step in range(round(4 * rate / block)):
+            if self.cancel.is_set():
+                self.notify("input_check", "Проверка остановлена.")
+                return
+            data, overflow = stream.read(block)
+            if overflow:
+                continue
+            x = mono(data)
+            peak = float(np.max(np.abs(x)))
+            maximum = max(peak, maximum)
+            self.meter(spectrum(resample(x, rate)))
+            if step % 3 == 0:
+                # Convert -60..0 dBFS to a readable bar without persisting samples.
+                self.notify(
+                    "input_level",
+                    max(0, min(100, round(100 + 100 / 3 * np.log10(max(1e-6, peak))))),
+                )
+        self.notify(
+            "input_check",
+            "Микрофон доступен. Сигнал есть."
+            if maximum >= 0.003
+            else "Вход открылся, но сигнал очень слабый. Проверьте кнопку отключения, уровень и выбранный вход.",
+        )
+
+    def can_speak(self):
+        return self.db.get("speaker", "baya") == "Windows" or valid(
+            self.root, "Silero TTS"
+        )
 
     def render(self, text):
         import torch

@@ -19,7 +19,7 @@ STEPS = [
     (
         6,
         "Микрофон и динамики",
-        "Выберите устройства. Постоянный захват по умолчанию выключен.",
+        "Выберите вход и нажмите «Проверить микрофон · 4 с». Модели для этой проверки не нужны.",
     ),
     (
         6,
@@ -29,7 +29,7 @@ STEPS = [
     (
         9,
         "Загрузка речи",
-        "Нажмите «Скачать голосовой набор». Если у вас есть AKI-voice-ru.zip, нажмите «Из архива» для установки без сети.",
+        "Установите голосовой набор кнопкой вверху. Для скачанного AKI-voice-ru.zip выберите «Из архива». Для текста речь не нужна.",
     ),
     (
         6,
@@ -108,7 +108,7 @@ def startup(w):
         w.stack.setCurrentIndex(0)
         if not w.db.get("onboarded"):
             w.wizard(0)
-        if w.db.get("speak", False):
+        if w.db.get("speak", False) and w.voice.can_speak():
             w.voice.speak(w.greeting())
         if w.db.get("listen_start", False) and not w.db.get("hard_mute", False):
             w.toggle_mic("continuous")
@@ -117,10 +117,13 @@ def startup(w):
         ready()
         return
     splash = QFrame(w)
-    splash.setStyleSheet("QFrame#intro{background:#08090C}")
+    splash.setStyleSheet("QFrame#intro{background:#0e0d13}")
     splash.setObjectName("intro")
     splash.setGeometry(w.rect())
     inner = column(splash, 50)
+    brand = label("AKI", "brand")
+    brand.setAlignment(Qt.AlignCenter)
+    inner.addWidget(brand)
     core = Core()
     inner.addWidget(core, 1)
     status = label("Проверка компонентов…", "tag")

@@ -4,7 +4,7 @@ import os, threading, time
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal, Slot, QObject, QSize, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QIcon, QDesktopServices, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -35,7 +35,7 @@ from .art import Core, Floating, icon
 from .core import clean, activate
 from .storage import Store, SECRET
 from .basic import safe_url, number
-from .voice import Voice
+from .voice import Voice, devices
 from .profile import DEFAULT_THRESHOLD
 from .hardware import discover, MODES, detailed
 from .models import (
@@ -109,6 +109,13 @@ def row(*items):
     return w
 
 
+def divider():
+    line = QFrame()
+    line.setObjectName("divider")
+    line.setFixedHeight(1)
+    return line
+
+
 def column(parent=None, padding=0):
     l = QVBoxLayout(parent)
     l.setSpacing(13)
@@ -132,10 +139,10 @@ class Window(QMainWindow):
         self.setMinimumSize(740, 470)
         available = QApplication.primaryScreen().availableGeometry() if boot else None
         self.resize(
-            min(1180, available.width() - 32) if available else 1180,
+            min(1280, available.width() - 32) if available else 1280,
             min(800, available.height() - 60) if available else 800,
         )
-        self.setWindowIcon(icon(13, "#ff304f", 48))
+        self.setWindowIcon(icon(13, "#eb96b2", 48))
         self.bus = Bridge(self)
         self.bus.post.connect(self.dispatch, Qt.QueuedConnection)
         self.bus.prepare_capture.connect(self.prepare_capture, Qt.QueuedConnection)
@@ -208,6 +215,8 @@ class Window(QMainWindow):
         if boot:
             self.timer.start(1000)
             self.setup_tray()
+            # Audio selectors must not wait for WMI, GPU probes or llama.cpp.
+            self.refresh_audio()
             if self.db.get("check_start", False) and self.db.get("repo"):
                 self.check_updates()
             self.job(
@@ -244,8 +253,8 @@ class Window(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def error(self, text):
+        # Asynchronous audio and download errors must not erase a text answer.
         self.set_state("Ошибка")
-        self.reply.setText(text[:220])
         self.notice.setText(text[:200])
         self.notice.show()
         self.notice_timer.start(8000)
@@ -324,43 +333,61 @@ class Window(QMainWindow):
         layout.setSpacing(0)
         rail = self.rail = QFrame()
         rail.setObjectName("rail")
-        rail.setFixedWidth(231)
-        left = column(rail, 14)
+        rail.setFixedWidth(210)
+        left = column(rail, 15)
+        left.setContentsMargins(15, 18, 15, 22)
         left.setSpacing(5)
         mark = label()
-        mark.setPixmap(icon(13, "#ff304f", 36).pixmap(36, 36))
+        mark.setPixmap(icon(13, "#eb96b2", 31).pixmap(31, 31))
         self.brand = label("AKI", "brand")
         self.nav_text = [self.brand]
-        left.addWidget(row(mark, self.brand, None))
-        left.addSpacing(15)
+        logo = row(mark, self.brand, None)
+        logo.layout().setContentsMargins(5, 0, 0, 0)
+        logo.layout().setSpacing(7)
+        left.addWidget(logo)
+        left.addSpacing(31)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         navbox = QWidget()
         nav = column(navbox)
-        nav.setSpacing(3)
+        nav.setSpacing(5)
         for i, name in enumerate(PAGES):
             if i in (0, 4, 7):
-                nav.addSpacing(9)
+                nav.addSpacing(4 if i == 0 else 22)
                 title = label(
                     ["  ПРОСТРАНСТВО", "  ПРОФИЛЬ", "  СИСТЕМА"][(0, 4, 7).index(i)],
                     "tag",
                 )
                 self.nav_text.append(title)
                 nav.addWidget(title)
-                nav.addSpacing(3)
-            b = button("  " + name, lambda i=i: self.navigate(i), "nav")
+                title.setFixedHeight(16)
+            b = button(name, lambda i=i: self.navigate(i), "nav")
             b.setAccessibleName(name)
             b.setToolTip(name)
             b.setCheckable(True)
+            b.setFixedHeight(35)
             b.setIconSize(QSize(18, 18))
+            b.dot = QFrame(b)
+            b.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+            b.dot.setGeometry(11, 14, 7, 7)
+            b.stripe = QFrame(b)
+            b.stripe.setAttribute(Qt.WA_TransparentForMouseEvents)
+            b.stripe.setGeometry(0, 4, 3, 27)
+            b.stripe.setStyleSheet("background:#ec95b4;border-radius:1px")
             self.nav.append(b)
             nav.addWidget(b)
         nav.addStretch()
         scroll.setWidget(navbox)
         left.addWidget(scroll, 1)
         self.owner = label("", "muted")
-        owner_row = row(label("  ◈", "tag"), self.owner, None)
+        owner_mark = QFrame()
+        owner_mark.setFixedSize(9, 9)
+        owner_mark.setStyleSheet("background:#b96584;border-radius:3px")
+        owner_row = row(owner_mark, self.owner)
+        self.owner.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        owner_row.layout().setContentsMargins(10, 6, 2, 5)
+        left.addWidget(divider())
         self.nav_text.append(owner_row)
         left.addWidget(owner_row)
         layout.addWidget(rail)
@@ -368,16 +395,21 @@ class Window(QMainWindow):
         right = self.layout_right = column(box, 28)
         self.heading = label("", "title")
         self.mic_status = label("●  Микрофон выключен", "muted")
-        self.clock = label(datetime.now().strftime("%H:%M"))
+        self.clock = label(datetime.now().strftime("%H:%M"), "muted")
+        self.clock.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.clock.setMinimumWidth(54)
+        widget_button = button("Виджет", self.toggle_widget, "chip")
+        widget_button.setFixedHeight(29)
         right.addWidget(
             row(
                 self.heading,
                 None,
                 self.mic_status,
-                button("Виджет", self.toggle_widget, "chip"),
+                widget_button,
                 self.clock,
             )
         )
+        right.addWidget(divider())
         self.notice = label("", "muted", True)
         self.notice.hide()
         right.addWidget(self.notice)
@@ -396,17 +428,25 @@ class Window(QMainWindow):
                 area.setWidget(w)
                 self.stack.addWidget(area)
         home = self.pages[0]
+        home.setContentsMargins(0, 0, 0, 5)
         self.core = Core()
-        self.state_text = label("ОЖИДАНИЕ", "tag")
+        self.state_text = label("Ожидание", "state")
+        self.mic_caption = label("Микрофон выключен")
+        self.mic_pill = row(label("●", "micDot"), self.mic_caption)
+        self.mic_pill.setObjectName("micPill")
+        self.mic_pill.setProperty("active", False)
+        self.mic_pill.layout().setContentsMargins(13, 2, 13, 2)
+        self.mic_pill.layout().setSpacing(5)
+        self.mic_pill.setFixedHeight(33)
         self.reply = label("", "", True)
-        self.reply.setStyleSheet("font-size:19px")
+        self.reply.setStyleSheet("font-size:17px;color:#dac8db")
         self.reply.setMaximumHeight(86)
         for w in (self.state_text, self.reply):
             w.setAlignment(Qt.AlignCenter)
         home.addWidget(self.core, 1)
         home.addWidget(self.state_text)
+        home.addWidget(row(None, self.mic_pill, None))
         home.addWidget(self.reply)
-        home.addSpacing(7)
         self.shortcuts_row = row(
             None,
             *[
@@ -415,6 +455,11 @@ class Window(QMainWindow):
             ],
             None,
         )
+        for b in self.shortcuts_row.findChildren(QPushButton):
+            b.setMinimumWidth(
+                [113, 134, 222][self.shortcuts_row.layout().indexOf(b) - 1]
+            )
+            b.setFixedHeight(34)
         home.addWidget(self.shortcuts_row)
         self.dialog = QTextBrowser()
         self.dialog.setOpenExternalLinks(False)
@@ -437,15 +482,18 @@ class Window(QMainWindow):
         self.entry.setObjectName("command")
         self.entry.setPlaceholderText("Напишите команду или задайте вопрос…")
         self.entry.returnPressed.connect(self.send)
-        self.mic_button = button(" Говорить", self.toggle_mic, "action", 6)
+        self.mic_button = button("Говорить", self.toggle_mic, "action")
         self.controls = row(
             self.entry,
             button("Отправить", self.send),
             self.mic_button,
             button("Стоп", self.stop_work),
         )
+        self.control_line = divider()
+        right.addWidget(self.control_line)
+        for b in self.controls.findChildren(QPushButton):
+            b.setStyleSheet("font-weight:600;font-size:13px")
         right.addWidget(self.controls)
-        self.reply.setText(self.greeting())
         self.commands_page()
         self.memory_page()
         self.settings_pages()
@@ -460,19 +508,29 @@ class Window(QMainWindow):
             return
         compact = self.width() < 1020
         short = self.height() < 675
-        self.rail.setFixedWidth(80 if compact else 231)
+        self.rail.setFixedWidth(80 if compact else 210)
         if hasattr(self, "model_actions"):
             self.model_actions.setDirection(
                 QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight
             )
         for item in self.nav_text:
             item.setVisible(not compact)
-        for i, button in enumerate(self.nav):
-            button.setText("" if compact else "  " + PAGES[i])
-        pad = 12 if short else 18 if compact else 28
-        self.layout_right.setContentsMargins(pad, pad, pad, pad)
-        self.layout_right.setSpacing(7 if short else 13)
-        self.pages[0].setSpacing(6 if short else 13)
+        self.update_rail()
+        pad = 12 if short else 18 if compact else 37
+        self.layout_right.setContentsMargins(
+            pad, 10 if short else 26, pad, 12 if short else 38
+        )
+        self.layout_right.setSpacing(6 if short else 14 if compact else 19)
+        self.pages[0].setSpacing(5 if short else 13)
+        self.state_text.setStyleSheet("font-size:24px" if short else "")
+        self.reply.setMinimumHeight(0 if short else 30)
+        self.reply.setMaximumHeight(48 if short else 86)
+        for child, wide, narrow in zip(
+            self.controls.findChildren(QPushButton), (110, 143, 102), (104, 113, 79)
+        ):
+            child.setMinimumWidth(narrow if compact else wide)
+            child.setFixedHeight(40 if short else 47)
+        self.entry.setFixedHeight(40 if short else 47)
         self.shortcuts_row.setVisible(self.height() >= 580)
         self.entry.setPlaceholderText(
             "Команда…" if self.width() < 920 else "Напишите команду или задайте вопрос…"
@@ -495,12 +553,31 @@ class Window(QMainWindow):
             + "."
         )
 
+    def update_rail(self):
+        compact = self.rail.width() < 100
+        for i, b in enumerate(self.nav):
+            b.setText("" if compact else PAGES[i])
+            b.setStyleSheet("padding-left:15px" if compact else "padding-left:29px")
+            b.dot.setVisible(not compact)
+            b.dot.setStyleSheet(
+                "border-radius:2px;background:"
+                + ("#e396b2" if b.isChecked() else "#71677e")
+            )
+            b.stripe.setVisible(b.isChecked())
+            b.setIcon(
+                icon(i, "#e898b7" if b.isChecked() else "#b7aec2")
+                if compact
+                else QIcon()
+            )
+
     def navigate(self, i):
         self.stack.setCurrentIndex(i)
         self.heading.setText(PAGES[i])
         for j, b in enumerate(self.nav):
             b.setChecked(i == j)
-            b.setIcon(icon(j, "#ff5269" if i == j else "#a3a6b3"))
+        self.update_rail()
+        self.mic_status.setVisible(i != 0)
+        self.control_line.setVisible(i in (0, 1))
         self.controls.setVisible(i in (0, 1))
         if i == 7:
             self.job(lambda: detailed(self.db.root), self.metrics.setText)
@@ -516,8 +593,22 @@ class Window(QMainWindow):
         self.transcripts.stop()
         self.stopped_turn = self.turn
         self.engine.cancel.set()
+        if self.downloading:
+            self.cancel_download.set()
+        if self.capture_gate is not None:
+            self.allow_capture()
+            self.restore_capture()
+        if self.busy:
+            # Detach first: native loads/stream reads may return long after Stop.
+            self.turn += 1
+            self.busy = False
+            self.engine.partial = None
+            self.write_answer("Отменено.", True)
+        self.notice.hide()
+        self.set_state("Ожидание")
         self.voice.stop()
         if self.microphone in (
+            "level",
             "record",
             "probe",
             "enroll",
@@ -553,6 +644,9 @@ class Window(QMainWindow):
         if not text.strip():
             return
         immediate = clean(activate(text, True))
+        if immediate in ("стоп", "отмени команду", "отмена", "остановись"):
+            self.stop_work()
+            return
         if immediate in ("замолчи", "тихо", "хватит говорить"):
             self.voice.stop()
             return
@@ -561,12 +655,15 @@ class Window(QMainWindow):
             self.reply.setText("Микрофон отключён.")
             return
         if self.busy:
-            self.error("Дождитесь завершения предыдущей команды.")
+            self.error(
+                "Команда выполняется. Нажмите «Стоп» или Esc, чтобы отменить её."
+            )
             return False
         if SECRET.search(text):
             return self.error("Не передавайте секреты помощнику.")
         self.voice.stop()
         self.busy = True
+        self.notice.hide()
         self.turn += 1
         turn = self.turn
         self.engine.partial = lambda value: self.bus.post.emit(
@@ -577,11 +674,10 @@ class Window(QMainWindow):
         self.dialog.insertPlainText("Вы   •   " + text + "\n")
 
         def finished(answer):
+            if turn != self.turn:
+                return
             self.busy = False
             self.engine.partial = None
-            if turn != self.turn:
-                self.set_state("Ожидание")
-                return
             self.write_answer(answer, True)
             self.set_state("Ожидание")
             if (
@@ -593,21 +689,36 @@ class Window(QMainWindow):
                 and not self.engine.cancel.is_set()
                 and not self.engine.sleeping
             ):
-                self.voice.speak(answer)
+                if self.voice.can_speak():
+                    self.voice.speak(answer)
+                elif immediate.startswith("прочитай"):
+                    self.error(
+                        "Для чтения вслух установите Silero TTS или выберите голос Windows."
+                    )
             self.refresh()
 
         def perform():
-            # A phone command may still hold the lock. Stop must also apply
-            # to commands waiting to start and not just to the active worker.
-            return self.engine.run(
-                text,
-                source,
-                permit=lambda: (
+            def permitted():
+                return (
                     not self.quitting
                     and turn == self.turn
                     and turn != self.stopped_turn
-                ),
-            )
+                )
+
+            if not permitted():
+                return "Отменено."
+            if not self.engine.lock.acquire(timeout=0.35):
+                if not permitted():
+                    return "Отменено."
+                # Only stateless, built-in, level-one answers may bypass an occupied lock.
+                # Do not reset the original cancellation token or enqueue another action.
+                return self.engine.quick_reply(text, source)
+            try:
+                if not permitted():
+                    return "Отменено."
+                return self.engine.run(text, source, permit=permitted)
+            finally:
+                self.engine.lock.release()
 
         self.job(
             perform,
@@ -629,7 +740,10 @@ class Window(QMainWindow):
         if self.microphone == "draft":
             self.hard_mute()
         self.turn += 1
+        self.busy = False
+        self.engine.partial = None
         self.live_span = None
+        self.set_state("Ожидание")
         self.engine.cancel.set()
         self.voice.stop()
         self.dialog.clear()
@@ -643,7 +757,7 @@ class Window(QMainWindow):
             elif self.microphone != "off":
                 s = "Слушаю"
         self.core.state = self.floating.state = s
-        self.state_text.setText(s.upper())
+        self.state_text.setText(s)
         self.core.update()
         self.frame_rate()
 
@@ -654,9 +768,16 @@ class Window(QMainWindow):
     @Slot(str, object)
     def event_received(self, key, value):
         if key == "error":
+            if value.startswith("Микрофон"):
+                self.input_info.setText(value)
             self.error(value)
+        elif key == "input_level":
+            self.input_meter.setValue(value)
+        elif key == "input_check":
+            self.input_info.setText(value)
         elif key == "mic":
             self.microphone = value
+            self.level_button.setEnabled(value == "off")
             self.probe_button.setEnabled(value == "off")
             self.discard_button.setEnabled(value == "off")
             self.remove_profile_button.setEnabled(value == "off")
@@ -675,15 +796,22 @@ class Window(QMainWindow):
                 if value == "starting"
                 else "●  Диктовка в черновик"
                 if value == "draft"
+                else "●  Проверка микрофона"
+                if value == "level"
                 else "●  Запись в WAV"
                 if value == "record"
-                else "●  Микрофон активен"
+                else "●  Микрофон включён"
             )
-            self.mic_status.setStyleSheet("color:#a4a6b1" if off else "color:#ff5269")
-            self.mic_button.setText(" Говорить" if off else " Отключить")
+            self.mic_status.setStyleSheet("color:#b4a8bd" if off else "color:#eb96b2")
+            self.mic_caption.setText(self.mic_status.text().lstrip("● "))
+            self.mic_pill.setProperty("active", not off)
+            for view in (self.mic_pill, *self.mic_pill.findChildren(QLabel)):
+                view.style().unpolish(view)
+                view.style().polish(view)
+            self.mic_button.setText("Говорить" if off else "Отключить")
             if self.tray:
                 self.tray.setToolTip("AKI • " + self.mic_status.text())
-                self.tray.setIcon(self.windowIcon() if off else icon(6, "#ff304f", 48))
+                self.tray.setIcon(self.windowIcon() if off else icon(6, "#eb96b2", 48))
             if off:
                 self.levels([0] * 32)
             if not self.busy:
@@ -771,6 +899,18 @@ class Window(QMainWindow):
             and self.voice.capture.is_alive()
         ):
             self.hard_mute()
+            return
+        if mode == "level":
+            self.input_info.setText(
+                "Скажите несколько слов. Проверяю сигнал 4 секунды, без записи и распознавания."
+            )
+            self.input_meter.setValue(0)
+            self.event_received("mic", "starting")
+            try:
+                self.voice.start(mode)
+            except Exception as exc:
+                self.event_received("mic", "off")
+                self.error(str(exc))
             return
         try:
             required = ("Речь RU", self.voice.speaker_model(mode), "Silero VAD")
@@ -1145,29 +1285,50 @@ class Window(QMainWindow):
         )
         l = self.pages[6]
         l.addWidget(label("УСТРОЙСТВА", "tag"))
+        self.input_info = label(
+            "Выберите микрофон или используйте устройство Windows по умолчанию.",
+            "muted",
+            True,
+        )
+        self.input_meter = QProgressBar()
+        self.input_meter.setRange(0, 100)
+        self.input_meter.setValue(0)
+        self.input_meter.setFormat("Сигнал   %p%")
+        self.level_button = button(
+            "Проверить микрофон · 4 с", lambda: self.toggle_mic("level"), "chip"
+        )
+        l.addWidget(self.input_info)
         self.inputs = QComboBox()
         self.outputs = QComboBox()
         for combo, title, key in (
             (self.inputs, "Микрофон", "input"),
             (self.outputs, "Вывод Silero", "output"),
         ):
+            combo.addItem("По умолчанию", None)
+            combo.setMinimumWidth(250)
             combo.setMaximumWidth(430)
             combo.currentIndexChanged.connect(
                 lambda _, c=combo, k=key: self.choose_device(c, k)
             )
             l.addWidget(row(label(title), None, combo))
+        l.addWidget(row(self.level_button, self.input_meter))
+        if os.name == "nt":
+            l.addWidget(
+                row(
+                    button(
+                        "Доступ к микрофону Windows",
+                        lambda: self.open_setting("privacy-microphone"),
+                        "chip",
+                    ),
+                    button("Звук Windows", lambda: self.open_setting("sound"), "chip"),
+                    None,
+                )
+            )
         l.addWidget(
             row(
                 button(
                     "Обновить устройства",
-                    lambda: self.job(
-                        lambda: discover(
-                            self.voice.root
-                            if self.voice.root.is_dir()
-                            else self.db.root
-                        ),
-                        self.detected,
-                    ),
+                    self.refresh_audio,
                 ),
                 button(
                     "Слушать по имени / стоп", lambda: self.toggle_mic("continuous")
@@ -1374,19 +1535,31 @@ class Window(QMainWindow):
                 "Запишите три образца. Первая фраза — " + self.enrollment_hint()
             )
 
+    def open_setting(self, name):
+        if not QDesktopServices.openUrl(QUrl("ms-settings:" + name)):
+            self.error("Откройте параметры Windows вручную.")
+
     def choose_device(self, combo, key):
         index = combo.currentData()
         self.db.set(key + "_name", combo.currentText() if index is not None else "")
         self.db.set(key, index)
 
     def detected(self, data):
-        self.hardware, self.audio = data
+        self.hardware, audio = data
         self.suggestion.setText(
             "По объёму ОЗУ и месту на диске   •   " + self.hardware["Для диалога"]
         )
         self.info.setText("\n".join(f"{k}   •   {v}" for k, v in self.hardware.items()))
         if self.db.get("mode") is None:
             self.mode.setCurrentText(self.hardware["Рекомендация"])
+        if not self.audio and audio:
+            self.set_audio(audio)
+
+    def refresh_audio(self):
+        self.job(devices, self.set_audio, lambda _: self.set_audio([]))
+
+    def set_audio(self, audio):
+        self.audio = audio
         for c, k, idx in [(self.inputs, "input", 2), (self.outputs, "output", 3)]:
             c.blockSignals(True)
             c.clear()
@@ -1405,6 +1578,19 @@ class Window(QMainWindow):
                 c.model().item(index).setEnabled(False)
             c.setCurrentIndex(max(0, index))
             c.blockSignals(False)
+        if self.microphone == "off":
+            if not any(a[2] for a in self.audio):
+                self.input_info.setText(
+                    "Нет доступных входов. Проверьте подключение и разрешите доступ к микрофону для классических приложений в Windows. Затем обновите устройства или перезапустите AKI."
+                )
+            elif self.inputs.currentText().startswith("Недоступно"):
+                self.input_info.setText(
+                    "Сохранённый вход недоступен. Выберите микрофон заново."
+                )
+            else:
+                self.input_info.setText(
+                    "Проверка микрофона работает без моделей и голосового профиля. Звук не сохраняется."
+                )
 
     def frame_rate(self):
         eco = self.db.get("mode") == MODES[0] or self.last_game
@@ -1457,7 +1643,9 @@ class Window(QMainWindow):
         self.gguf_button.setToolTip(
             "Установить скачанный файл Qwen или проектор из каталога AKI"
         )
-        self.voice_next = button("Настроить голос и профиль", lambda: self.navigate(6), "chip")
+        self.voice_next = button(
+            "Настроить голос и профиль", lambda: self.navigate(6), "chip"
+        )
         self.use_model = button("", self.use_verified_model, "chip")
         self.use_model.hide()
         self.cancel_download = threading.Event()
@@ -1466,7 +1654,9 @@ class Window(QMainWindow):
         self.model_actions = QBoxLayout(QBoxLayout.LeftToRight)
         self.model_actions.setSpacing(8)
         self.model_actions.addWidget(row(self.pack_button, self.pause_button, None))
-        self.model_actions.addWidget(row(self.local_pack_button, self.gguf_button, None))
+        self.model_actions.addWidget(
+            row(self.local_pack_button, self.gguf_button, None)
+        )
         l.addLayout(self.model_actions)
         l.addWidget(self.model_status)
         l.addWidget(self.use_model)
@@ -1613,8 +1803,17 @@ class Window(QMainWindow):
         self.choose_models_button.setEnabled(True)
         self.default_models_button.setEnabled(True)
         self.pause_button.setText("Приостановить")
-        self.voice_next.setVisible(all(valid(self.voice.root, key) and key not in self.needs_repair for key in SPEECH_PACK))
-        self.pack_button.setText("Установить речь без сети" if bundled(SPEECH_PACK) else "Скачать голосовой набор")
+        self.voice_next.setVisible(
+            all(
+                valid(self.voice.root, key) and key not in self.needs_repair
+                for key in SPEECH_PACK
+            )
+        )
+        self.pack_button.setText(
+            "Установить речь без сети"
+            if bundled(SPEECH_PACK)
+            else "Скачать голосовой набор"
+        )
         for k, b in self.model_buttons.items():
             exists = valid(self.voice.root, k)
             b.setText(
@@ -1622,7 +1821,9 @@ class Window(QMainWindow):
                 if k in self.needs_repair
                 else "Проверить"
                 if exists
-                else "Из комплекта" if bundled((k,)) else "Скачать"
+                else "Из комплекта"
+                if bundled((k,))
+                else "Скачать"
             )
             b.setEnabled(True)
         if not self.model_status.text():
@@ -1666,6 +1867,7 @@ class Window(QMainWindow):
         total = sum(CAT[k].size for k in keys)
 
         failures = {}
+
         def transfer():
             if verify_only:
                 return valid(self.voice.root, keys[0], full=True)
@@ -1674,6 +1876,7 @@ class Window(QMainWindow):
 
             current = keys[0] if keys else "GGUF"
             source = "Установка с диска" if archive or gguf else "Проверка"
+
             def notice(text):
                 nonlocal source
                 source = text
@@ -1688,7 +1891,11 @@ class Window(QMainWindow):
                         if archive or gguf
                         else "Загрузка приостановлена. Продолжите кнопкой скачивания."
                     )
-                pct = n * 100 // size if archive or gguf else (done + n * CAT[current].size // size) * 100 // total
+                pct = (
+                    n * 100 // size
+                    if archive or gguf
+                    else (done + n * CAT[current].size // size) * 100 // total
+                )
                 pct = min(99, pct)
                 if pct != last:
                     last = pct
@@ -1705,7 +1912,9 @@ class Window(QMainWindow):
                 if keys == (GIGA,):
                     return install_archive(self.voice.root, archive, progress)
                 if len(keys) == 1:
-                    return download_model(self.voice.root, keys[0], progress, source=archive)
+                    return download_model(
+                        self.voice.root, keys[0], progress, source=archive
+                    )
                 return install_pack(self.voice.root, archive, progress)
             for key in keys:
                 current = key
@@ -1716,7 +1925,11 @@ class Window(QMainWindow):
                 except InterruptedError:
                     raise
                 except (ValueError, OSError) as exc:
-                    failures[key] = str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к сети и папке моделей."
+                    failures[key] = (
+                        str(exc)
+                        if isinstance(exc, ValueError)
+                        else "Проверьте доступ к сети и папке моделей."
+                    )
                     continue
                 done += CAT[key].size
 
@@ -1738,10 +1951,25 @@ class Window(QMainWindow):
             ready = (result,) if gguf else tuple(k for k in keys if k not in failures)
             self.needs_repair.difference_update(ready)
             if failures:
-                prefix = "Проверено по SHA-256 · " + ", ".join(ready) + ". " if ready else ""
+                prefix = (
+                    "Проверено по SHA-256 · " + ", ".join(ready) + ". " if ready else ""
+                )
                 first = next(iter(failures.values()))
-                hint = "«Из GGUF»" if keys[0].startswith("Qwen") or keys[0] == "Проектор VL" else "«Из архива»"
-                fail(prefix + "Не установлено · " + ", ".join(failures) + ". " + first + " Для установки без сети нажмите " + hint + ".")
+                hint = (
+                    "«Из GGUF»"
+                    if keys[0].startswith("Qwen") or keys[0] == "Проектор VL"
+                    else "«Из архива»"
+                )
+                fail(
+                    prefix
+                    + "Не установлено · "
+                    + ", ".join(failures)
+                    + ". "
+                    + first
+                    + " Для установки без сети нажмите "
+                    + hint
+                    + "."
+                )
                 return
             self.models_ready()
             self.progress.setValue(100)
@@ -1823,7 +2051,7 @@ class Window(QMainWindow):
             QApplication.beep()
         if self.tray:
             self.tray.showMessage("AKI", text)
-        if self.db.get("speak", False) and not self.busy:
+        if self.db.get("speak", False) and not self.busy and self.voice.can_speak():
             self.voice.speak(text)
 
     def extras(self):

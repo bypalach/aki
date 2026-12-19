@@ -166,6 +166,10 @@ def smoke(app, output, models=None):
                 with requests.Session() as client:
                     client.trust_env = False
                     client.verify = str(db.root / "phone-cert.pem")
+                    page = client.get(service.url + "/", timeout=6)
+                    if page.status_code != 200 or b'id="pair"' not in page.content:
+                        raise RuntimeError("Missing mobile pairing page")
+                    log("OK HTTPS / mobile HTML")
                     token = client.post(
                         service.url + "/pair", data=code, timeout=6
                     ).json()["token"]

@@ -214,6 +214,25 @@ class Engine:
             self.cancel.wait(min(remaining, 0.1))
         return True
 
+    def quick_reply(self, text, source):
+        """Answer a read-only, exact local intent while a cancelled worker unwinds."""
+        if (
+            source in ("local", "voice")
+            and not self.sleeping
+            and len(text) <= 4096
+            and not SECRET.search(text)
+        ):
+            skill, match = self.match(text)
+            if (
+                skill
+                and skill.level == 1
+                and skill.name in {"hello", "time", "date", "calc"}
+            ):
+                result = skill.fn(match)
+                self.db.add("event", f"{source} · {skill.name} · готово")
+                return result
+        return "Ресурс ещё занят. Новый запрос не запускался. Доступны время, дата, приветствие и калькулятор."
+
     def run(self, s, source="local", depth=0, *, permit=None):
         if source not in ("local", "voice", "phone", "model"):
             return "Отказано."
