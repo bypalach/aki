@@ -47,6 +47,10 @@ class Store:
             cur = self.db.execute(
                 "INSERT INTO items(kind,body,due) VALUES(?,?,?)", (kind, body, due)
             )
+            if kind == "diagnostic":
+                self.db.execute(
+                    "DELETE FROM items WHERE kind='diagnostic' AND id <= (SELECT id FROM items WHERE kind='diagnostic' ORDER BY id DESC LIMIT 1 OFFSET 500)"
+                )
             if kind == "event":
                 self.db.execute(
                     "DELETE FROM items WHERE kind='event' AND id <= (SELECT id FROM items WHERE kind='event' ORDER BY id DESC LIMIT 1 OFFSET 1000)"

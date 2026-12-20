@@ -1,7 +1,7 @@
 """Speaker verification with Windows per-user DPAPI protection."""
 
 import numpy as np
-from .core import activate, clean
+from .core import WAKE, activate, clean
 
 DEFAULT_THRESHOLD = 68
 VOSK_DIM = 128
@@ -50,6 +50,12 @@ def references(samples):
         variant = unit(np.mean([s[1] for s in samples], axis=0))
         return clean, unit(clean + variant)
     return clean, None
+
+
+class VoiceError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 class Profile:
@@ -121,9 +127,21 @@ class Profile:
         self.samples.clear()
         return 3
 
+    def present(self):
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль недоступен. Проверьте права доступа Windows.",
+            ) from None
+        return True
+
     def load(self, *, noisy=False):
-        if not self.path.exists():
-            raise ValueError("Зарегистрируйте голос в разделе «Голос».")
+        if not self.present():
+            raise VoiceError("PROFILE", "Зарегистрируйте голос в разделе «Голос».")
         try:
             import win32crypt
 
@@ -141,14 +159,15 @@ class Profile:
                 primary, alternate = (unit(row) for row in matrix)
                 return alternate if noisy else primary
             return unit(np.frombuffer(data, dtype="f"))
-        except Exception as exc:
-            raise ValueError(
-                "Не удалось прочитать голосовой профиль. Запишите образцы заново."
-            ) from exc
+        except Exception:
+            raise VoiceError(
+                "PROFILE",
+                "Не удалось прочитать голосовой профиль. Проверьте, что AKI запущена из той же учётной записи Windows. Профиль сохранён. Запишите образцы заново только при необходимости.",
+            ) from None
 
     def legacy(self):
         """Pre-0.1.3 DPAPI profiles have exactly 128 floats. Never convert vectors."""
-        if not self.path.is_file():
+        if not self.present():
             return False
         return self.load().size == VOSK_DIM
 
@@ -158,10 +177,17 @@ class Profile:
         # selects a reference, neither the transcript nor the match score.
         reference = self.load(noisy=True) if result.get("broadband") else self.load()
         if result.get("spk_frames", 0) < 65:
-            raise ValueError("Голос не подтверждён. Скажите более длинную фразу.")
-        candidate = unit(result.get("spk"))
+            raise VoiceError(
+                "SHORT", "Голос не подтверждён. Скажите более длинную фразу."
+            )
+        try:
+            candidate = unit(result.get("spk"))
+        except (ValueError, TypeError):
+            raise VoiceError(
+                "SHORT", "Недостаточно данных о голосе. Повторите более длинную фразу."
+            ) from None
         if reference.shape != candidate.shape:
-            raise ValueError("Профиль изменился. Повторите команду.")
+            raise VoiceError("PROFILE", "Профиль изменился. Повторите команду.")
         score = float(reference @ candidate)
         # Keep the displayed whole number and the decision consistent at the boundary.
         level = min(100, max(0, int(score * 100 + 1e-5)))
@@ -170,17 +196,23 @@ class Profile:
         if type(threshold) is not int or not 30 <= threshold <= 95:
             raise ValueError("Проверьте порог совпадения в разделе «Голос».")
         if level < threshold:
-            raise ValueError("Голос не подтверждён.")
+            raise VoiceError(
+                "MISMATCH",
+                "Голос не подтверждён. Голос не совпал с профилем. Повторите в тишине.",
+            )
 
     @staticmethod
     def confident(result):
         values = [w.get("conf", 0) for w in result.get("result", [])]
         return bool(values and min(values) >= 0.48 and np.mean(values) >= 0.77)
 
-    def probe(self, samples, result, indicator=lambda x: None):
+    def probe(
+        self, samples, result, indicator=lambda x: None, *, step=lambda code: None
+    ):
         """Report signal quality and recognition, never emit or persist a command."""
         x = np.asarray(samples, dtype="f")
         if not x.size or not np.isfinite(x).all():
+            step("SILENCE")
             return "Не удалось измерить уровень звука."
         level = float(np.sqrt(np.mean(x * x)))
         quality = (
@@ -194,7 +226,7 @@ class Profile:
         )
         wake = (
             "Имя услышано."
-            if activate(result.get("text", ""))
+            if WAKE.match(self.wake_text(result))
             else "Имя «Аки» не распознано."
         )
         clarity = (
@@ -205,21 +237,41 @@ class Profile:
         try:
             self.verify_speaker(result, indicator)
             owner = "Голос подтверждён."
+            step("VERIFIED")
         except ValueError as error:
             owner = str(error)
+            step(getattr(error, "code", "PROFILE"))
+        if not WAKE.match(self.wake_text(result)):
+            step("NO_NAME")
+        elif not self.confident(result):
+            step("UNCLEAR")
         return f"{x.size / 16000:.1f} с  •  {quality} {owner} {wake} {clarity}"
 
-    def authorize(self, result, manual=False, asleep=False, indicator=lambda x: None):
-        text = result.get("text", "")
-        if self.db.get("okay", False) and text.startswith("окей "):
-            text = "аки " + text[5:]
+    def wake_text(self, result):
+        text = result.get("text", "").strip()
+        if self.db.get("okay", False) and (text == "окей" or text.startswith("окей ")):
+            return "аки" + text[4:]
+        return text
+
+    def authorize(
+        self,
+        result,
+        manual=False,
+        asleep=False,
+        indicator=lambda x: None,
+        *,
+        require_owner=False,
+    ):
+        text = self.wake_text(result)
         command = activate(
             text, manual and not asleep, self.db.get("free", False) and not asleep
         )
         if not command or asleep and clean(command) not in ("проснись", "пробудись"):
             return ""
-        if self.db.get("verify", True):
+        if require_owner or self.db.get("verify", True):
             self.verify_speaker(result, indicator)
         if not self.confident(result):
-            raise ValueError("Не уверен, что правильно расслышал. Повторите.")
+            raise VoiceError(
+                "UNCLEAR", "Не уверен, что правильно расслышал. Повторите."
+            )
         return command

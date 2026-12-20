@@ -6,6 +6,10 @@ on:
         description: Run only a read-only public YouTube probe without packaging
         type: boolean
         default: false
+      command_probe:
+        description: Check Qt system commands and installed Vosk and Qwen3 on a disposable runner
+        type: boolean
+        default: false
       acceptance:
         description: Also build 0.1.3, test upgrade and rollback and download public speech models
         type: boolean
@@ -74,12 +78,16 @@ jobs:
             dist/diagnostics.*
           if-no-files-found: error
           retention-days: 7
+      - name: Verify local commands from the Qt window on Windows
+        if: inputs.command_probe
+        shell: pwsh
+        run: .\.venv-build\Scripts\python.exe -m checks.windows_commands
       - name: Verify frozen offline speech and long WAV
         if: inputs.acceptance
         shell: pwsh
         run: .\.venv-build\Scripts\python.exe -m checks.windows_speech
       - name: Test installed Vosk download and actual Qwen3 reply with microphone off
-        if: inputs.acceptance
+        if: inputs.acceptance || inputs.command_probe
         shell: pwsh
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }

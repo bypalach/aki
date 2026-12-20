@@ -32,13 +32,14 @@ from PySide6.QtWidgets import (
 )
 from .art import Core, Floating, MicLight, VoiceBars, icon, state_caption
 from .motion import CommandLine, MotionButton, MotionLabel, PageStack, RailLight
-from .core import clean, activate
+from .core import WAKE, clean, activate
+from . import diagnostics as diag
 from .storage import Store, SECRET
 from .basic import safe_url, number
 from .voice import Voice, devices
 from . import audio_status
 from .audio_status import Issue
-from .profile import DEFAULT_THRESHOLD
+from .profile import DEFAULT_THRESHOLD, VoiceError
 from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
@@ -138,6 +139,8 @@ class Window(QMainWindow):
     def __init__(self, db=None, boot=True):
         super().__init__()
         self.db = db or Store()
+        diag.trace(self.db, "START")
+        diag.trace(self.db, "MIC_OFF")
         self.setWindowTitle("AKI  •  Локальный помощник")
         self.setMinimumSize(740, 470)
         available = QApplication.primaryScreen().availableGeometry() if boot else None
@@ -608,6 +611,7 @@ class Window(QMainWindow):
             self.entry.clear()
 
     def stop_work(self):
+        diag.trace(self.db, "STOP")
         self.transcripts.stop()
         self.stopped_turn = self.turn
         self.engine.cancel.set()
@@ -673,6 +677,7 @@ class Window(QMainWindow):
             self.reply.setText("Микрофон отключён.")
             return
         if self.busy:
+            diag.trace(self.db, "BUSY")
             self.error(
                 "Команда выполняется. Нажмите «Стоп» или Esc, чтобы отменить её."
             )
@@ -794,9 +799,40 @@ class Window(QMainWindow):
         if self.core.anim and self.core.state == "Ответ" and ticket == self.voice.epoch:
             self.core.envelope.feed(due, bars)
 
+    def voice_step(self, code):
+        if code not in diag.STEPS:
+            return
+        if code in (
+            "ONCE",
+            "CONTINUOUS",
+            "PROBE",
+            "ASR",
+            "PROFILE",
+            "NO_NAME",
+            "WAIT",
+            "SHORT",
+        ):
+            self.match_bar.setValue(0)
+            self.match_bar.setFormat("Не проверялся")
+        if code == self.last_voice_step:
+            return
+        self.last_voice_step = code
+        self.voice_diagnostic.setText("Диагностика · " + diag.line(code))
+        diag.trace(self.db, code)
+        if code == "WAIT":
+            self.notice.setText(diag.STEPS["WAIT"])
+            self.notice.show()
+            self.notice_timer.start(6000)
+        elif self.notice.text() == diag.STEPS["WAIT"]:
+            self.notice.hide()
+
     @Slot(str, object)
     def event_received(self, key, value):
-        if key == "error":
+        if key == "voice_step":
+            self.voice_step(value)
+        elif key == "error":
+            if value.startswith("Синтез"):
+                diag.trace(self.db, "TTS_FAIL")
             if value.startswith("Микрофон"):
                 self.input_info.setText(value)
             self.error(value)
@@ -807,6 +843,7 @@ class Window(QMainWindow):
         elif key == "input_check":
             self.input_info.setText(value)
         elif key == "mic_issue":
+            self.voice_step(value.name)
             if self.input_issue != value:
                 self.input_issue = value
                 self.input_info.setText(value.hint)
@@ -820,6 +857,22 @@ class Window(QMainWindow):
             if self.mic_snapshot == snapshot:
                 return
             self.mic_snapshot = snapshot
+            if value in ("continuous", "once", "probe", "level", "enroll"):
+                self.voice_step("INPUT")
+            elif value == "off":
+                if self.microphone != "off":
+                    diag.trace(self.db, "INPUT_END")
+                if self.input_issue:
+                    self.voice_step(self.input_issue.name)
+                elif self.last_voice_step in (
+                    "DENIED",
+                    "MISSING",
+                    "CHANGED",
+                    "UNAVAILABLE",
+                    "INPUT",
+                    "WAIT",
+                ):
+                    self.voice_step("MIC_OFF")
             self.microphone = value
             self.level_button.setEnabled(value == "off")
             self.probe_button.setEnabled(value == "off")
@@ -872,6 +925,7 @@ class Window(QMainWindow):
             self.probe_pending = False
             self.probe_info.setText(value + " Команда не выполнялась.")
         elif key == "match":
+            self.match_bar.setFormat("%p%")
             self.match_bar.setValue(max(0, value))
         elif key == "enroll":
             self.discard_button.setVisible(value < 3)
@@ -882,6 +936,8 @@ class Window(QMainWindow):
                 + self.enrollment_hint(value)
             )
         elif key == "speech":
+            if value in ("Синтез", "Ответ"):
+                diag.trace(self.db, "TTS" if value == "Синтез" else "TTS_PLAY")
             # A stopped voice can finish after a new command has begun.
             if value != "Ожидание" or self.core.state in ("Синтез", "Ответ"):
                 self.set_state(value)
@@ -902,25 +958,51 @@ class Window(QMainWindow):
                 return
             if mode == "probe":
                 report = self.profile.probe(
-                    x, result, lambda score: self.bus.event.emit("match", score)
+                    x,
+                    result,
+                    lambda score: self.bus.event.emit("match", score),
+                    step=lambda code: self.bus.event.emit("voice_step", code),
                 )
                 self.bus.event.emit("probe", report)
                 return
             if mode == "enroll":
                 return self.bus.event.emit("enroll", self.profile.enroll(x, result))
+            if ticket.is_set() or self.db.get("hard_mute", False):
+                return
+            text = self.profile.wake_text(result)
+            if not text:
+                self.bus.event.emit("voice_step", "ASR_EMPTY")
+                if mode != "continuous":
+                    self.bus.event.emit("error", diag.STEPS["ASR_EMPTY"])
+                return
+            if (
+                WAKE.fullmatch(text)
+                and mode in ("once", "continuous")
+                and not self.engine.sleeping
+            ):
+                if not self.profile.confident(result):
+                    raise VoiceError("UNCLEAR", diag.STEPS["UNCLEAR"])
+                self.bus.event.emit("voice_step", "WAIT")
+                return True
+            if WAKE.match(text):
+                self.bus.event.emit("voice_step", "NAME")
             cmd = self.profile.authorize(
                 result,
-                mode in ("once", "interrupt"),
+                mode in ("once", "interrupt", "followup"),
                 self.engine.sleeping,
                 lambda v: self.bus.event.emit("match", v),
+                require_owner=mode == "followup",
             )
             if cmd:
+                if self.db.get("verify", True) or mode == "followup":
+                    self.bus.event.emit("voice_step", "VERIFIED")
                 now = time.monotonic()
                 if (
                     mode == "continuous"
                     and self.recent_voice[0] == cmd
                     and now - self.recent_voice[1] < 2
                 ):
+                    self.bus.event.emit("voice_step", "DUPLICATE")
                     return
                 self.recent_voice = (cmd, now)
                 self.bus.post.emit(
@@ -932,12 +1014,19 @@ class Window(QMainWindow):
                         else None
                     )
                 )
-            elif mode == "once":
-                self.bus.event.emit("error", "Повторите команду.")
+            else:
+                self.bus.event.emit(
+                    "voice_step", "SLEEP" if self.engine.sleeping else "NO_NAME"
+                )
+        except VoiceError as e:
+            self.bus.event.emit("voice_step", e.code)
+            self.bus.event.emit("error", str(e))
         except Exception as e:
+            self.bus.event.emit("voice_step", "ASR_FAIL")
             self.bus.event.emit("error", str(e))
 
     def hard_mute(self):
+        self.bus.event.emit("voice_step", "MIC_OFF")
         self.db.set("hard_mute", True)
         self.voice.mute()
 
@@ -958,6 +1047,7 @@ class Window(QMainWindow):
         ):
             self.hard_mute()
             return
+        self.voice_step(mode.upper())
         if mode == "level":
             self.input_info.setText(
                 "Скажите несколько слов. Проверяю сигнал 4 секунды, без записи и распознавания."
@@ -973,10 +1063,12 @@ class Window(QMainWindow):
         try:
             required = ("Речь RU", self.voice.speaker_model(mode), "Silero VAD")
         except ValueError as e:
+            self.voice_step("PROFILE")
             self.navigate(6)
             return self.error(str(e))
         missing = [k for k in required if not valid(self.voice.root, k)]
         if missing:
+            self.voice_step("PACK")
             self.navigate(9)
             return self.error("Нужны модели для микрофона • " + ", ".join(missing))
         if (
@@ -984,6 +1076,7 @@ class Window(QMainWindow):
             and (mode == "probe" or self.db.get("verify", True))
             and not self.profile.path.is_file()
         ):
+            self.voice_step("PROFILE")
             self.navigate(6)
             self.stack.widget(6).ensureWidgetVisible(self.sample_info)
             return self.error("Для голосовых команд запишите три образца.")
@@ -1105,7 +1198,9 @@ class Window(QMainWindow):
     def commands_page(self):
         l = self.pages[2]
         self.command_filter = QLineEdit()
-        self.command_filter.setPlaceholderText("Поиск по командам • вкладка, монитор, звук…")
+        self.command_filter.setPlaceholderText(
+            "Поиск по командам • вкладка, монитор, звук…"
+        )
         self.command_filter.setClearButtonEnabled(True)
         self.command_filter.textChanged.connect(self.filter_commands)
         l.addWidget(self.command_filter)
@@ -1137,7 +1232,10 @@ class Window(QMainWindow):
 
         l.addWidget(
             row(
-                button("Обновить список", lambda: self.job(self.engine.catalog.refresh, self.found)),
+                button(
+                    "Обновить список",
+                    lambda: self.job(self.engine.catalog.refresh, self.found),
+                ),
                 button("Убрать разрешение", self.unlink),
                 None,
                 button("Настроить почту", lambda: configure(self)),
@@ -1228,11 +1326,62 @@ class Window(QMainWindow):
                 None,
             )
         )
+        self.trace_list = QListWidget()
+        self.trace_list.setMinimumHeight(200)
+        self.trace_list.setWordWrap(True)
+        self.trace_rows = []
+        self.pages[12].addWidget(
+            row(
+                label("Диагностика", "tag"),
+                None,
+                button("Сохранить диагностику…", self.export_diagnostics, "action"),
+            )
+        )
+        self.export_info = label(
+            "До 500 последних шагов. В файл не входят фразы, звук, профиль, пути и названия устройств.",
+            "muted",
+            True,
+        )
+        self.pages[12].addWidget(self.export_info)
+        self.pages[12].addWidget(self.trace_list)
+        self.pages[12].addWidget(label("События", "tag"))
         self.events = QListWidget()
-        self.events.setMinimumHeight(350)
+        self.events.setMinimumHeight(180)
         self.pages[12].addWidget(self.events)
         self.pages[12].addWidget(
             button("Очистить журнал", lambda: self.clear_kind("event"))
+        )
+
+    def refresh_diagnostics(self):
+        rows = list(diag.lines(self.db))
+        if rows != self.trace_rows:
+            self.trace_rows = rows
+            self.trace_list.clear()
+            self.trace_list.addItems(rows)
+
+    def export_diagnostics(self):
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить диагностику",
+            datetime.now().strftime("AKI-diagnostics-%Y%m%d-%H%M%S.txt"),
+            "Текстовый файл (*.txt)",
+        )
+        if not target:
+            return
+        path = Path(target)
+        if path.suffix.lower() != ".txt":
+            path = path.with_name(path.name + ".txt")
+        try:
+            with path.open("x", encoding="utf-8-sig") as file:
+                file.write(diag.report(self.db))
+        except FileExistsError:
+            return self.error("Такой файл уже есть. Выберите другое имя.")
+        except OSError:
+            return self.error(
+                "Не удалось сохранить диагностику. Выберите доступную папку."
+            )
+        self.export_info.setText(
+            "Диагностика сохранена. Файл можно открыть и проверить перед отправкой."
         )
 
     def clear_kind(self, k):
@@ -1247,6 +1396,9 @@ class Window(QMainWindow):
             == QMessageBox.Yes
         ):
             self.db.remove(k)
+            if k == "event":
+                self.db.remove("diagnostic")
+                self.refresh_diagnostics()
             self.refresh()
 
     def edit_record(self, new):
@@ -1312,6 +1464,8 @@ class Window(QMainWindow):
         self.commands.clear()
         self.commands.addItems([s.example for s in self.engine.skills.values()])
         self.filter_commands(self.command_filter.text())
+        if self.stack.currentIndex() == 12:
+            self.refresh_diagnostics()
         self.events.clear()
         self.events.addItems(
             [f"{t}   {body}" for _, body, _, t in self.db.rows("event")]
@@ -1369,6 +1523,11 @@ class Window(QMainWindow):
         self.level_button = button(
             "Проверить микрофон · 4 с", lambda: self.toggle_mic("level"), "chip"
         )
+        self.last_voice_step = "MIC_OFF"
+        self.voice_diagnostic = label(
+            "Диагностика · " + diag.line("MIC_OFF"), "muted", True
+        )
+        l.addWidget(self.voice_diagnostic)
         l.addWidget(self.input_info)
         self.inputs = QComboBox()
         self.outputs = QComboBox()
@@ -1419,7 +1578,11 @@ class Window(QMainWindow):
         from .voice import DEFAULT_PAUSE_MS
 
         pause = self.pref(
-            6, "Пауза до конца команды, мс", "command_pause_ms", DEFAULT_PAUSE_MS, (450, 1500)
+            6,
+            "Пауза до конца команды, мс",
+            "command_pause_ms",
+            DEFAULT_PAUSE_MS,
+            (450, 1500),
         )
         pause.setSingleStep(50)
         pause.setToolTip(
@@ -1427,6 +1590,7 @@ class Window(QMainWindow):
         )
         self.match_bar = QProgressBar()
         self.match_bar.setValue(0)
+        self.match_bar.setFormat("Не проверялся")
         l.addWidget(row(label("Совпадение голоса"), self.match_bar))
         try:
             if self.profile.legacy():
@@ -2217,6 +2381,8 @@ class Window(QMainWindow):
         self.job(transfer, finished, fail)
 
     def tick(self):
+        if self.stack.currentIndex() == 12:
+            self.refresh_diagnostics()
         if os.name == "nt" and time.monotonic() >= self.next_audio_check:
             self.next_audio_check = time.monotonic() + 3
             self.check_audio_changes()
@@ -2302,8 +2468,13 @@ class Window(QMainWindow):
             11, "Запускать вместе с Windows", "autorun", False, after=self.set_autorun
         )
         self.autorun.setEnabled(os.name == "nt")
-        self.pref(11, "Видеоплощадка по умолчанию", "video_platform", "youtube",
-                  {"youtube": "YouTube", "ask": "Уточнять"})
+        self.pref(
+            11,
+            "Видеоплощадка по умолчанию",
+            "video_platform",
+            "youtube",
+            {"youtube": "YouTube", "ask": "Уточнять"},
+        )
         self.pref(11, "Город для погоды", "city", "Москва")
         self.pref(11, "Звуковой сигнал уведомлений", "chime", True)
         self.pref(11, "Предупреждать за 5 минут до события", "warning", False)

@@ -5,6 +5,7 @@ from datetime import datetime
 import re, threading, time
 from .storage import SECRET
 from .conversation import Conversation
+from .diagnostics import trace
 from .dialogue import Dialogue, spoken_request, voice_video_request
 
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
@@ -347,6 +348,16 @@ class Engine:
         if self.catalog and name != "apps_choose":
             self.catalog.pending = None
         status = "отказ"
+        desktop_input = source in ("local", "voice") and not depth
+        if desktop_input:
+            trace(self.db, "VOICE" if source == "voice" else "KEYS")
+            if sk:
+                trace(
+                    self.db,
+                    {"time": "CLOCK", "app": "APP", "place_Taskmgr.exe": "TASKMGR"}.get(
+                        name, "LOCAL"
+                    ),
+                )
         try:
             if not sk:
                 if re.match(
@@ -359,10 +370,15 @@ class Engine:
                     clean(spoken_request(s)),
                 ):
                     return "Действие не выполняю."
-                if source in ("local", "voice") and not depth and self.ai:
+                if source == "voice":
+                    status = "уточнение"
+                    return "Уточните команду. Повторите фразу или выберите пример в «Голосовых командах». Для чата введите вопрос с клавиатуры."
+                if source == "local" and not depth and self.ai:
+                    name = "dialog"
+                    trace(self.db, "CHAT")
                     self.state("Обработка")
                     result = self.ai(s)
-                    name = "dialog"
+                    trace(self.db, "AI_REPLY")
                     status = "ответ"
                     return result
                 return "Уточните команду."
@@ -453,4 +469,14 @@ class Engine:
             )
         finally:
             self.last_ok = status == "готово"
+            if desktop_input and name != "dialog":
+                trace(
+                    self.db,
+                    {
+                        "уточнение": "CLARIFY",
+                        "готово": "DONE",
+                        "отказ": "CANCEL",
+                        "отменено": "CANCEL",
+                    }.get(status, "LOCAL_FAIL"),
+                )
             self.db.add("event", f"{source} · {name} · {status}")

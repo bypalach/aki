@@ -1,11 +1,16 @@
 """Own the native CPU model in a disposable process. Never run commands there."""
 
+import ctypes
+import errno
+import os
+import sys
 import multiprocessing
 import time
 
 import psutil
 
 from .models import digest
+from .diagnostics import trace
 
 LOAD_TIMEOUT = 120
 FIRST_TOKEN_TIMEOUT = 90
@@ -16,68 +21,188 @@ CRASH = "Движок llama.cpp неожиданно завершился. Пр�
 
 
 class ModelError(ValueError):
-    """Actionable, non-sensitive diagnostic suitable for the desktop."""
+    """A public instruction and an allowlisted diagnostic code."""
+
+    def __init__(self, message, code="AI_FAILED"):
+        super().__init__(message)
+        self.code = code
 
 
 def check_memory(size):
-    # Reserve a small minimum for context and CPU buffers in addition to the GGUF.
     available = psutil.virtual_memory().available
     minimum = size + 256 * 1024**2
     if available < minimum:
         raise ModelError(
             f"Недостаточно ОЗУ. Свободно {available / 1024**3:.1f} ГБ, "
             f"для запуска нужно около {minimum / 1024**3:.1f} ГБ. "
-            "Закройте другие приложения или выберите меньшую модель."
+            "Закройте другие приложения или выберите меньшую модель.",
+            "AI_RAM",
         )
 
 
-def failure(exc, phase):
-    text = str(exc).lower()
-    if (
-        isinstance(exc, MemoryError)
-        or getattr(exc, "winerror", 0) in (8, 14, 1455)
-        or any(
-            word in text
-            for word in (
+INSTRUCTIONS = {
+    "AI_RAM": MEMORY,
+    "AI_READ": "Не удаётся прочитать GGUF. Проверьте доступ к папке моделей и наличие файла на локальном диске.",
+    "AI_FORMAT": "Версия GGUF, архитектура или тип тензоров не поддерживаются. Обновите AKI и выберите Qwen3 из её каталога.",
+    "AI_IMPORT": "Не загрузилась библиотека llama.cpp. Восстановите полную сборку AKI x64 и компоненты Visual C++ x64.",
+    "AI_SPAWN": "Не запустился отдельный процесс llama.cpp. Проверьте разрешение на запуск AKI.exe и восстановите установку.",
+    "AI_STDIO": "Не удалось открыть служебные потоки llama.cpp. Перезапустите AKI из полной установки.",
+    "AI_CONTEXT": "Не удалось создать контекст модели. Включите экономичный режим или выберите Qwen3 1.7B.",
+    "AI_CPU": "Процессор не поддерживает инструкцию движка. Нужна совместимая сборка llama.cpp для этого процессора.",
+    "AI_LOAD": "SHA-256 GGUF совпадает, но llama.cpp не сообщила причину отказа. Попробуйте экономичный режим и сохраните диагностику в журнале.",
+    "AI_EXIT": CRASH,
+    "AI_FAILED": "Ошибка генерации llama.cpp. Выгрузите модель из памяти и повторите короткий запрос.",
+}
+
+
+def native_reason(text):
+    text = text.lower()
+    for code, markers in (
+        (
+            "AI_RAM",
+            (
                 "bad_alloc",
                 "out of memory",
                 "cannot allocate",
                 "failed to allocate",
                 "not enough memory",
-            )
-        )
+                "paging file",
+                "virtualalloc failed",
+            ),
+        ),
+        (
+            "AI_FORMAT",
+            (
+                "unknown model architecture",
+                "unsupported model",
+                "unsupported version",
+                "invalid magic",
+                "unknown tensor",
+                "unsupported tensor",
+                "invalid tensor",
+                "unsupported architecture",
+                "unknown architecture",
+                "unsupported gguf",
+                "unknown pre-tokenizer",
+            ),
+        ),
+        (
+            "AI_READ",
+            (
+                "failed to open",
+                "permission denied",
+                "access is denied",
+                "no such file",
+                "cannot open file",
+                "input/output error",
+            ),
+        ),
+        (
+            "AI_CONTEXT",
+            (
+                "failed to create context",
+                "failed to initialize context",
+                "invalid n_ctx",
+            ),
+        ),
     ):
-        return MEMORY
-    if phase == "file":
-        return "Не удаётся прочитать GGUF. Проверьте папку моделей и доступ к файлу."
-    if phase == "import":
-        return "Не загрузилась библиотека llama.cpp. Восстановите полную сборку AKI x64 или установите зависимости из requirements-win311.txt."
-    if phase == "load":
-        return "Не удалось загрузить GGUF в llama.cpp. Проверьте файл в «Моделях ИИ», свободную память и режим работы."
-    if "context" in text or "tokens" in text:
-        return "Текст не помещается в контекст модели. Сократите запрос или очистите диалог."
-    return "Ошибка генерации llama.cpp. Выгрузите модель из памяти и повторите короткий запрос."
+        if any(m in text for m in markers):
+            return code
+    return None
+
+
+def failure(exc, phase, native=None):
+    code = native or native_reason(str(exc))
+    win = getattr(exc, "winerror", None)
+    if isinstance(exc, MemoryError) or win in (8, 14, 1455):
+        code = "AI_RAM"
+    elif getattr(exc, "errno", None) == errno.EBADF:
+        code = "AI_STDIO"
+    elif phase == "import" or win in (126, 193):
+        code = "AI_IMPORT"
+    elif phase == "process":
+        code = "AI_SPAWN"
+    elif phase == "file" or isinstance(exc, (FileNotFoundError, PermissionError)):
+        code = "AI_READ"
+    elif (
+        phase == "generate"
+        and not code
+        and any(s in str(exc).lower() for s in ("context", "tokens"))
+    ):
+        return ModelError(
+            "Текст не помещается в контекст модели. Сократите запрос или очистите диалог.",
+            "AI_CONTEXT",
+        )
+    if not code:
+        code = "AI_LOAD" if phase == "load" else "AI_FAILED"
+    return ModelError(INSTRUCTIONS[code], code)
+
+
+def ensure_output():
+    """Frozen GUI workers can lack fds 1/2. llama-cpp-python duplicates both."""
+    repaired = False
+    for fd, name in ((1, "stdout"), (2, "stderr")):
+        try:
+            os.fstat(fd)
+        except OSError:
+            sink = os.open(os.devnull, os.O_WRONLY)
+            if sink != fd:
+                try:
+                    os.dup2(sink, fd, inheritable=False)
+                finally:
+                    os.close(sink)
+            repaired = True
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(fd, "w", encoding="utf-8", closefd=False))
+            repaired = True
+    return repaired
+
+
+def load_native(lib, path, options):
+    """Capture only a reason code while loading in this single-model worker."""
+    callback = lib.llama_log_callback()
+    data = ctypes.c_void_p()
+    lib.llama_log_get(ctypes.byref(callback), ctypes.byref(data))
+    reason = None
+
+    @lib.llama_log_callback
+    def classify(level, text, _):
+        nonlocal reason
+        if level == 3 and text and not reason:
+            reason = native_reason(text.decode("utf-8", "replace"))
+
+    lib.llama_log_set(classify, None)
+    try:
+        return lib.Llama(model_path=str(path), **options)
+    except Exception as exc:
+        raise failure(exc, "load", reason) from None
+    finally:
+        lib.llama_log_set(callback, data)
 
 
 def _worker(pipe, path, sha, options):
-    phase = "file"
+    phase = "process"
     model = None
     try:
+        if ensure_output():
+            pipe.send(("status", "AI_REPAIRED"))
+        phase = "file"
         if digest(path) != sha:
-            pipe.send(
-                (
-                    "error",
-                    "SHA-256 GGUF не совпадает. Нажмите «Проверить», затем «Восстановить» в «Моделях ИИ».",
-                )
+            raise ModelError(
+                "SHA-256 GGUF не совпадает. Нажмите «Проверить», затем «Восстановить» в «Моделях ИИ».",
+                "AI_HASH",
             )
-            return
+        with path.open("rb") as f:
+            header = f.read(8)
+        if header[:4] != b"GGUF" or int.from_bytes(header[4:], "little") not in (2, 3):
+            raise ModelError(INSTRUCTIONS["AI_FORMAT"], "AI_FORMAT")
         phase = "import"
-        pipe.send(("status", "Запускаю llama.cpp"))
-        from llama_cpp import Llama
+        pipe.send(("status", "AI_CHECKED"))
+        import llama_cpp
 
         phase = "load"
-        pipe.send(("status", "Загружаю модель"))
-        model = Llama(model_path=str(path), **options)
+        pipe.send(("status", "AI_MODEL"))
+        model = load_native(llama_cpp, path, options)
         pipe.send(("ready", None))
         phase = "generate"
         while True:
@@ -96,7 +221,8 @@ def _worker(pipe, path, sha, options):
         return
     except Exception as exc:
         try:
-            pipe.send(("error", failure(exc, phase)))
+            error = exc if isinstance(exc, ModelError) else failure(exc, phase)
+            pipe.send(("error", (error.code, str(error))))
         except OSError:
             pass
     finally:
@@ -116,17 +242,28 @@ class LocalModel:
             target=_worker, args=(child, path, sha, options), daemon=True
         )
         try:
-            self.process.start()
+            try:
+                self.process.start()
+            except Exception as exc:
+                raise failure(exc, "process") from exc
             child.close()
+            trace(engine.db, "AI_CHECK")
             self.engine.state("Проверяю GGUF")
             deadline = time.monotonic() + LOAD_TIMEOUT
             while True:
                 kind, value = self._read(deadline, "загрузке модели")
                 if kind == "ready":
+                    trace(engine.db, "AI_READY")
                     break
                 if kind != "status":
-                    raise ModelError(CRASH)
-                self.engine.state(value)
+                    raise self.crash()
+                trace(engine.db, value)
+                if value in ("AI_CHECKED", "AI_MODEL"):
+                    self.engine.state(
+                        "Запускаю llama.cpp"
+                        if value == "AI_CHECKED"
+                        else "Загружаю модель"
+                    )
         except BaseException:
             child.close()
             self.close()
@@ -142,36 +279,50 @@ class LocalModel:
         if not self.process.is_alive():
             self.process.close()
 
+    def crash(self):
+        self.process.join(0.1)
+        status = (self.process.exitcode or 0) & 0xFFFFFFFF
+        code = {
+            0xC000001D: "AI_CPU",
+            0xC0000017: "AI_RAM",
+            0xC000012D: "AI_RAM",
+            0xC0000135: "AI_IMPORT",
+        }.get(status, "AI_EXIT")
+        return ModelError(INSTRUCTIONS[code], code)
+
     def _read(self, deadline, stage):
         while True:
             if self.engine.cancelled():
                 raise InterruptedError()
             if time.monotonic() >= deadline:
                 raise ModelError(
-                    f"Истекло время ожидания при {stage}. Движок остановлен. Сократите запрос или выберите меньшую модель и повторите."
+                    f"Истекло время ожидания при {stage}. Движок остановлен. Сократите запрос или выберите меньшую модель и повторите.",
+                    "AI_TIMEOUT",
                 )
             try:
                 if self.pipe.poll(0.05):
                     kind, data = self.pipe.recv()
                     if kind == "error":
-                        raise ModelError(data)
+                        code, message = data
+                        raise ModelError(message, code)
                     return kind, data
             except (EOFError, OSError) as exc:
-                raise ModelError(CRASH) from exc
+                raise self.crash() from exc
 
     def create_chat_completion(self, **args):
+        trace(self.engine.db, "AI_GENERATE")
         self.engine.state("Готовлю ответ")
         try:
             self.pipe.send(args)
         except (EOFError, OSError) as exc:
-            raise ModelError(CRASH) from exc
+            raise self.crash() from exc
         if args["stream"]:
             return self._stream()
         kind, answer = self._read(
             time.monotonic() + FIRST_TOKEN_TIMEOUT, "генерации ответа"
         )
         if kind != "answer":
-            raise ModelError(CRASH)
+            raise self.crash()
         return {"choices": [{"message": {"content": answer}}]}
 
     def _stream(self):
@@ -184,6 +335,6 @@ class LocalModel:
             if kind == "done":
                 return
             if kind != "token":
-                raise ModelError(CRASH)
+                raise self.crash()
             limit = STALL_TIMEOUT
             yield {"choices": [{"delta": {"content": text}}]}

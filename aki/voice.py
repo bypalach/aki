@@ -7,7 +7,7 @@ from .audio_status import Issue, InputError, inventory, classify, denied, audio_
 from .models import CAT, model_root, valid
 from .russian import spoken
 from .offline import package_path
-from .profile import Profile, WESPEAKER_DIM, broadband_noise
+from .profile import Profile, VoiceError, WESPEAKER_DIM, broadband_noise
 
 
 def output_driver():
@@ -103,6 +103,10 @@ def resample(x, rate, target=16000):
     return np.interp(np.arange(0, len(x), rate / target), np.arange(len(x)), x).astype(
         "f"
     )
+
+
+def level_percent(peak):
+    return max(0, min(100, round(100 + 100 / 3 * np.log10(max(1e-6, peak)))))
 
 
 def spectrum(x):
@@ -253,9 +257,12 @@ class Recognizer:
         if not words:
             return
         index = 1 if words[0]["word"] in ("слушай", "эй") else 0
-        if len(words) <= index + 1:
+        if len(words) <= index:
             return
         target = words[index]
+        if len(words) == index + 1:
+            self.isolated_name(result, pcm, target)
+            return
         if target["word"] == "аки" and target["conf"] >= 0.77:
             return
         if target["word"] not in ("оки", "окей", "аки") and not (
@@ -291,6 +298,36 @@ class Recognizer:
             if short_end >= onset + 14000:
                 return
 
+    def isolated_name(self, result, pcm, target):
+        """Require acoustic evidence for an isolated wake, not a text alias for OK."""
+        if target["word"] not in ("оки", "окей", "аки") or len(pcm) > 64000:
+            return
+        import vosk
+
+        grammar = [
+            "аки",
+            "окей",
+            "маки",
+            "а как",
+            "пока",
+            "эй аки",
+            "слушай аки",
+            "[unk]",
+        ]
+        wake = vosk.KaldiRecognizer(
+            self.model, 16000, json.dumps(grammar, ensure_ascii=False)
+        )
+        wake.SetWords(True)
+        wake.AcceptWaveform(pcm)
+        candidate = json.loads(wake.FinalResult())
+        words = candidate.get("result", [])
+        if (
+            candidate.get("text") in ("аки", "эй аки", "слушай аки")
+            and words
+            and all(w.get("conf", 0) >= 0.90 for w in words)
+        ):
+            result.update(text=candidate["text"], result=words)
+
     def transcribe(self, path, *, cancel=None, progress=None):
         with wave.open(str(path), "rb") as f:
             if f.getsampwidth() != 2 or f.getnchannels() not in (1, 2):
@@ -325,6 +362,9 @@ class Recognizer:
                 raise ValueError("Файл WAV обрывается. Проверьте запись.")
             parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
             return " ".join(filter(None, parts)) or "Речь не обнаружена."
+
+
+FOLLOWUP_SECONDS = 6
 
 
 class Voice:
@@ -403,17 +443,35 @@ class Voice:
                 self.notify("mic", mode)
                 if mode == "level":
                     return self.check_input(stream, rate, block)
-                until = time.monotonic() + 18
+                start = time.monotonic()
+                until = start + 18
+                follow_until = 0
+                signal = False
+                quiet = False
+                blocks = 0
                 overlap = False
                 while not self.cancel.is_set():
-                    if mode != "continuous" and time.monotonic() > until:
-                        raise ValueError("Не услышал речь.")
+                    now = time.monotonic()
+                    if follow_until and now >= follow_until:
+                        follow_until = 0
+                        detector.reset()
+                        self.notify("voice_step", "EXPIRED")
+                        if mode == "once":
+                            break
+                    if mode != "continuous" and now > until:
+                        raise VoiceError(
+                            "NO_SPEECH" if signal else "SILENCE",
+                            "Не услышал речь. Проверьте выбранный микрофон и уровень сигнала.",
+                        )
                     x, overflow = read_input(stream, block)
                     speaking = (
                         self.playing.is_set()
                         or time.monotonic() - self.last_speech < 0.4
                     )
                     if overflow or speaking != overlap:
+                        if follow_until:
+                            self.notify("voice_step", "EXPIRED")
+                            follow_until = 0
                         detector.reset()
                         overlap = speaking
                         continue
@@ -421,12 +479,25 @@ class Voice:
                         continue
                     x = resample(mono(x), rate)[:512]
                     self.meter(spectrum(x))
+                    if not speaking and mode in ("once", "continuous", "probe"):
+                        peak = float(np.max(np.abs(x)))
+                        if blocks % 4 == 0:
+                            self.notify("input_level", level_percent(peak))
+                        blocks += 1
+                        if not signal and peak >= 0.003:
+                            signal = True
+                            self.notify("voice_step", "SIGNAL")
+                        elif not signal and not quiet and now - start > 2:
+                            quiet = True
+                            self.notify("voice_step", "SILENCE")
                     detector.accept_waveform(x)
                     if not detector.empty():
                         audio = np.asarray(detector.front.samples, dtype="f").copy()
                         detector.pop()
                         if self.cancel.is_set():
                             break
+                        if not speaking and mode in ("once", "continuous", "probe"):
+                            self.notify("voice_step", "ASR")
                         result = self.recognize(audio, mode)
                         if self.cancel.is_set():
                             break
@@ -450,15 +521,34 @@ class Voice:
                                 and time.monotonic() < self.manual_until
                             )
                             self.manual_until = 0
-                            self.heard("once" if once else mode, audio, result)
+                            # One segment consumes the wake even if verification fails.
+                            # Its samples are never merged with the shorter wake word.
+                            source = (
+                                "followup"
+                                if follow_until
+                                else ("once" if once else mode)
+                            )
+                            follow_until = 0
+                            if self.heard(source, audio, result) is True and mode in (
+                                "continuous",
+                                "once",
+                            ):
+                                follow_until = time.monotonic() + FOLLOWUP_SECONDS
+                                until = follow_until
+                                continue
                         if mode != "continuous":
                             break
+        except VoiceError as e:
+            if not self.cancel.is_set():
+                self.notify("voice_step", e.code)
+                self.notify("error", str(e))
         except InputError as e:
             if not self.cancel.is_set():
                 self.notify("mic_issue", e.issue)
         except Exception as e:
             if not self.cancel.is_set():
                 self.notify("error", f"Микрофон • {e}")
+                self.notify("voice_step", "ASR_FAIL")
         finally:
             self.notify("mic", "off")
 
@@ -479,8 +569,9 @@ class Voice:
                 # Convert -60..0 dBFS to a readable bar without persisting samples.
                 self.notify(
                     "input_level",
-                    max(0, min(100, round(100 + 100 / 3 * np.log10(max(1e-6, peak))))),
+                    level_percent(peak),
                 )
+        self.notify("voice_step", "SIGNAL" if maximum >= 0.003 else "SILENCE")
         self.notify(
             "input_check",
             "Микрофон доступен. Сигнал есть."

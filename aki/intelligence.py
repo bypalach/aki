@@ -4,6 +4,7 @@ import json, os, re, threading, time
 from .models import CAT, model_root
 from .llm_runtime import LocalModel, ModelError, check_memory, failure
 from .storage import SECRET
+from .diagnostics import trace
 from .hardware import MODES
 
 STYLES = {
@@ -112,23 +113,32 @@ class Brain:
             or name not in CAT
         ):
             raise ModelError(
-                "Диалоговая модель не выбрана. В «Моделях ИИ» скачайте или импортируйте Qwen3 и нажмите «Выбрать для диалога». Микрофон не нужен."
+                "Диалоговая модель не выбрана. В «Моделях ИИ» скачайте или импортируйте Qwen3 и нажмите «Выбрать для диалога». Микрофон не нужен.",
+                "AI_OFF",
             )
         if mode not in MODES:
             mode = MODES[0]
+        trace(
+            self.db, {"Qwen3 1.7B": "Q17", "Qwen3 4B": "Q4", "Qwen3 8B": "Q8"}.get(name)
+        )
         m = CAT[name]
         path = self.models_root / m.file
         try:
-            if not path.is_file() or path.is_symlink():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                info = None
+            if info is None or not path.is_file() or path.is_symlink():
                 raise ModelError(
-                    f"Нет файла {name}. В «Моделях ИИ» скачайте его или выберите «Из GGUF»."
+                    f"Нет файла {name}. В «Моделях ИИ» скачайте его или выберите «Из GGUF».",
+                    "AI_MISSING",
                 )
-            info = path.stat()
         except OSError as exc:
-            raise ModelError(failure(exc, "file")) from exc
+            raise failure(exc, "file") from exc
         if info.st_size != m.size:
             raise ModelError(
-                f"Неверный размер файла {name}. Повторите загрузку в «Моделях ИИ»."
+                f"Неверный размер файла {name}. Повторите загрузку в «Моделях ИИ».",
+                "AI_SIZE",
             )
         key = name, mode, path, info.st_mtime_ns
         if self.key != key:
@@ -136,6 +146,7 @@ class Brain:
             check_memory(m.size)
             n = MODES.index(mode)
             threads = max(1, min([2, 5, 10][n], (os.cpu_count() or 2) - 1))
+            trace(self.db, "AI_START")
             self.model = LocalModel(
                 path,
                 m.sha,
@@ -152,19 +163,22 @@ class Brain:
 
     def generate(self, messages, structured=False):
         with self.lock:
-            phase = "load"
+            phase = "process"
             try:
                 if self.e.cancelled():
                     raise InterruptedError()
                 model = self.load()
                 phase = "generate"
                 return self._generate(model, messages, structured)
-            except (InterruptedError, ModelError):
+            except (InterruptedError, ModelError) as exc:
                 self.unload()
+                trace(self.db, exc.code if isinstance(exc, ModelError) else "CANCEL")
                 raise
             except Exception as exc:
                 self.unload()
-                raise ModelError(failure(exc, phase)) from exc
+                error = failure(exc, phase)
+                trace(self.db, error.code)
+                raise error from exc
 
     def _generate(self, model, messages, structured):
         if self.e.cancel.is_set():
