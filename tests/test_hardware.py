@@ -43,6 +43,7 @@ def test_packaged_programs(monkeypatch, tmp_path):
             dict(Name="Посторонний", AppID="accidental input"),
         ],
     )
+    monkeypatch.setattr("aki.catalog.app_paths", lambda: ())
     programs = windows.scan()
     assert programs == {"калькулятор": windows.APP_DIR + app_id}
     monkeypatch.setenv("SystemRoot", str(tmp_path))

@@ -1,7 +1,18 @@
 """Composition root for both interactive and headless use."""
 
 from .core import Engine
-from . import files, basic, web, productivity, memory, control, vision, mail, places
+from . import (
+    files,
+    basic,
+    web,
+    productivity,
+    memory,
+    control,
+    vision,
+    mail,
+    places,
+    catalog,
+)
 from .intelligence import Brain
 from .scenarios import Scenarios
 
@@ -9,7 +20,17 @@ from .scenarios import Scenarios
 def create(db, confirm=lambda *_: False, desktop=None, plugins=()):
     e = Engine(db, confirm)
     e.ai = Brain(e)
-    for plugin in (places, control, vision, files, memory, productivity, web, mail):
+    for plugin in (
+        places,
+        catalog,
+        control,
+        vision,
+        files,
+        memory,
+        productivity,
+        web,
+        mail,
+    ):
         plugin.install(e)
     for plugin in plugins:
         plugin.install(e)

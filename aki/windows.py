@@ -61,21 +61,45 @@ APP_DIR = "shell:AppsFolder" + chr(92)
 
 
 def scan():
+    from .catalog import app_paths
+
     found = {}
+    paths = set()
+
+    def add(name, path):
+        if path.casefold() in paths:
+            return
+        paths.add(path.casefold())
+        label = name
+        index = 1
+        while label in found:
+            index += 1
+            label = f"{name} · {index}"
+        found[label] = path
+
     for env in ("ProgramData", "APPDATA"):
         if env not in os.environ:
             continue
         root = Path(os.environ[env]) / "Microsoft/Windows/Start Menu/Programs"
         for p in root.rglob("*.lnk"):
-            found[p.stem.lower()] = str(p)
+            add(p.stem.lower(), str(p))
     # Include packaged Store applications even if the Start menu has no .lnk file.
     items = query("apps") or []
     for item in items if isinstance(items, list) else [items]:
         app_id = item.get("AppID") or ""
         name = (item.get("Name") or "").strip().lower()
         if name and APP_ID.fullmatch(app_id):
-            found.setdefault(name, APP_DIR + app_id)
+            add(name, APP_DIR + app_id)
+    for name, path in app_paths():
+        add(name, path)
     return found
+
+
+def launch_store(path):
+    if not path.startswith(APP_DIR) or not APP_ID.fullmatch(path[len(APP_DIR) :]):
+        raise ValueError("Некорректная регистрация Store.")
+    explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+    subprocess.Popen([str(explorer), path])
 
 
 def windows():
@@ -154,8 +178,7 @@ class Desktop:
             name = ALIASES.get(name, name)
         path = apps.get(name)
         if path and path.startswith(APP_DIR) and APP_ID.fullmatch(path[len(APP_DIR) :]):
-            explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
-            subprocess.Popen([str(explorer), path])
+            launch_store(path)
         elif (
             path
             and Path(path).is_file()

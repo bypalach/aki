@@ -54,7 +54,6 @@ from .offline import bundled, zip_keys
 from .speech_pack import install_pack
 from .giga_pack import install_archive
 from .transcript_ui import BASIC, KEY as TRANSCRIBER, Transcripts
-from .windows import scan
 
 PAGES = [
     "Главная",
@@ -241,7 +240,7 @@ class Window(QMainWindow):
                 ),
                 self.detected,
             )
-            self.job(scan, self.found)
+            self.job(self.engine.catalog.refresh, self.found)
             self.setup_hotkeys()
             from .onboarding import startup
 
@@ -1128,6 +1127,7 @@ class Window(QMainWindow):
 
         l.addWidget(
             row(
+                button("Обновить список", lambda: self.job(self.engine.catalog.refresh, self.found)),
                 button("Убрать разрешение", self.unlink),
                 None,
                 button("Настроить почту", lambda: configure(self)),

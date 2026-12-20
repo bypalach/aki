@@ -2,7 +2,7 @@
 
 from urllib.parse import quote_plus, urlsplit
 import re
-from .windows import Desktop, MEDIA, KEYS
+from .windows import Desktop, MEDIA, KEYS, ALIASES, APPS
 from .hardware import status, detailed
 from .core import clean
 
@@ -15,7 +15,7 @@ SITES = {
     "википедию": "https://ru.wikipedia.org/",
 }
 YT = r"(?:youtube|ютуб(?:чик|е|а)?|ютюб|ю туб|ютьюб|you tube)"
-OPEN = r"(?:открой|запусти|зайди на|перейди на|включи|открыть|хочу посмотреть видео на) (?:(?:мне|там|пожалуйста|сайт) )*"
+OPEN = r"(?:открой|запусти|зайди (?:на|в|во)|перейди на|включи|открыть|хочу посмотреть видео на) (?:(?:мне|там|пожалуйста|сайт) )*"
 NUM = {
     "ноль": 0,
     "один": 1,
@@ -209,7 +209,19 @@ def install(e, d=None):
                 if v := re.fullmatch("(?:мой )?любимый браузер (.+)", fact.lower()):
                     name = clean(v[1])
                     break
-        res = d.app(name)
+        allowed = e.db.get("apps", {})
+        if (
+            isinstance(d, Desktop)
+            and e.catalog
+            and e.origin in ("local", "voice")
+            and name not in APPS
+            and name != "браузер"
+            and name not in allowed
+            and ALIASES.get(name) not in allowed
+        ):
+            res = e.catalog.resolve(name)
+        else:
+            res = d.app(name)
         if m[1] == "браузер":
             e.context = "browser"
         return res

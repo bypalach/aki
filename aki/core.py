@@ -55,6 +55,10 @@ class Skill:
     prepare: object = None
 
 
+class Clarify(ValueError):
+    """An unresolved, non-executed intent. Stop any dependent steps."""
+
+
 class Engine:
     def __init__(self, db, confirm=lambda *a: False):
         self.db = db
@@ -65,6 +69,9 @@ class Engine:
         self._permit = None
         self.sleeping = False
         self.context = ""
+        self.origin = "local"
+        self.last_ok = False
+        self.catalog = None
         self.chat = Conversation(db)
         self.stop = lambda: None
         self.mute = lambda: None
@@ -258,7 +265,7 @@ class Engine:
         if len(parts) > 10:
             return "Слишком много действий."
         replies = []
-        for part in parts:
+        for index, part in enumerate(parts):
             if self.cancelled():
                 if not replies or replies[-1] != "Отменено.":
                     replies.append("Отменено.")
@@ -266,11 +273,23 @@ class Engine:
             replies.append(self.single(part, source, depth))
             if self.sleeping:
                 break
+            if not self.last_ok and index + 1 < len(parts):
+                # Independent, self-contained requests may still complete. Never
+                # continue a failed chain into navigation or a foreground action.
+                rest = (self.match(x)[0] for x in parts[index+1:])
+                if all(sk and sk.name in {"time", "date", "status", "volume", "sound"}
+                       for sk in rest):
+                    continue
+                replies.append(f"Остановлено на шаге {index+1}. Остальные действия пропущены.")
+                break
         return "\n".join(filter(None, replies))
 
     def single(self, s, source, depth):
         sk, m = self.match(s)
         name = sk.name if sk else "unknown"
+        self.origin = source
+        if self.catalog and name != "apps_choose":
+            self.catalog.pending = None
         status = "отказ"
         try:
             if not sk:
@@ -339,6 +358,9 @@ class Engine:
                 elif result == "Условие не выполнено.":
                     status = "пропущено"
             return result
+        except Clarify as exc:
+            status = "уточнение"
+            return str(exc)
         except InterruptedError:
             status = "отменено"
             return "Отменено."
@@ -350,4 +372,5 @@ class Engine:
                 else status
             )
         finally:
+            self.last_ok = status == "готово"
             self.db.add("event", f"{source} · {name} · {status}")
