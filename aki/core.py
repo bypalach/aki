@@ -5,7 +5,7 @@ from datetime import datetime
 import re, threading, time
 from .storage import SECRET
 from .conversation import Conversation
-from .dialogue import Dialogue, spoken_request
+from .dialogue import Dialogue, spoken_request, voice_video_request
 
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
 
@@ -222,6 +222,12 @@ class Engine:
             if implicit and source != "voice":
                 continue
             piece = text[start : boundary.start()]
+            # At the start of a channel name, an imperative can be part of
+            # the title. Only an explicit conjunction may split it here.
+            if implicit and re.search(
+                r" (?:канал|с канала|от канала|на канале)$", clean(piece)
+            ):
+                continue
             intent, _ = self.match(piece)
             if intent and intent.name.startswith(("place_", "browser_", "desk_")):
                 intent_name = "app"
@@ -235,7 +241,10 @@ class Engine:
             if len(parts) >= 10:
                 return [*parts, text[boundary.end() :]]
             start = boundary.end()
-        return [*parts, text[start:]]
+        parts.append(text[start:])
+        if source == "voice":
+            return [voice_video_request(part) for part in parts]
+        return parts
 
     def cancelled(self):
         """Recheck the origin of a running request before each new action."""

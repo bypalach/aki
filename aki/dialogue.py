@@ -33,6 +33,32 @@ def spoken_request(text):
     return rest
 
 
+# Vosk sometimes joins «ролик с» into one word and confuses case endings.
+# Restrict repairs to the object of a dated-video request, before a name.
+_VIDEO_HEADER = re.compile(
+    r"^((?:на этом канале )?(?:покажи|открой|включи|запусти) (?:там |на этом канале )?)"
+    r"(последн(?:ий|ие|ее|яя)|предыдущ(?:ий|ие|ее|ей)) "
+    r"(ролекс(?= канала .)|(?:ролика?|видео|видя)(?=$| (?:с канала |на канале |от канала |на этом канале$|там$)))",
+    re.IGNORECASE,
+)
+
+
+def voice_video_request(text):
+    """Repair a speech-only command prefix. Never correct search, dictation or a title."""
+    match = _VIDEO_HEADER.match(text)
+    if not match:
+        return text
+    verb, order, noun = match.groups()
+    previous = order.lower().startswith("пред")
+    if noun.lower().startswith("вид"):
+        words = "предыдущее видео" if previous else "последнее видео"
+    else:
+        words = "предыдущий ролик" if previous else "последний ролик"
+        if noun.lower() == "ролекс":
+            words += " с"
+    return verb + words + text[match.end() :]
+
+
 @dataclass
 class Reference:
     site: str = ""

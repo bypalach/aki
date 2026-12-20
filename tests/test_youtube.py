@@ -475,3 +475,55 @@ def test_network_outage_and_cancellation_do_not_reuse_previous_channel(
     monkeypatch.setattr(yt, "read", cancel)
     assert "Отменено" in e.run("Открой канал Наука")
     e.desktop.site.assert_called_once_with(CHANNEL + C)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Аки, на этом канале включи последние ролик",
+        "Покажи последняя видя",
+        "включи последние ролика",
+    ],
+)
+def test_voice_video_inflections_use_the_selected_channel(router, phrase):
+    e, _ = router
+    e.run("Аки, открой канал @NASA", "voice")
+    assert "Открыл ролик" in e.run(phrase, "voice")
+    assert e.desktop.site.call_args == call(WATCH + NEWER)
+    e.desktop.app.assert_not_called()
+
+
+def test_vosk_joined_preposition_preserves_title_and_never_launches_app(router):
+    e, pages = router
+    pages.rows = [card(B, "Ролекс", "@rolex")]
+    assert "Открыл ролик" in e.run(
+        "Аки, включи последний ролекс канала Ролекс", "voice"
+    )
+    assert pages.channel == B
+    assert pages.seen[0][1]["search_query"] == "ролекс"
+    e.desktop.site.assert_called_once_with(WATCH + NEWER)
+    e.desktop.app.assert_not_called()
+
+
+def test_voice_correction_only_applies_to_imperative_header(router):
+    e, _ = router
+    phrase = "включи последний ролекс канала Test"
+    for prefix in (
+        "найди видео на YouTube ",
+        "напечатай ",
+        "не ",
+        "запомни ",
+        "открой канал ",
+        "включи последний ролик с канала ",
+    ):
+        assert e.split_sequence(prefix + phrase, "voice") == [prefix + phrase]
+    assert e.split_sequence(phrase, "local") == [phrase]
+    assert e.split_sequence(phrase, "phone") == [phrase]
+    assert e.split_sequence("включи последний ролекс", "voice") == [
+        "включи последний ролекс"
+    ]
+    assert e.split_sequence("включи последние ролики", "voice") == [
+        "включи последние ролики"
+    ]
+    assert "не выполняю" in e.run("не " + phrase, "voice")
+    e.desktop.site.assert_not_called()

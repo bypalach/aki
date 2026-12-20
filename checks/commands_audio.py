@@ -27,10 +27,26 @@ CASES = {
     "Аки, а теперь включи предыдущий": ["video_by_date"],
     "Аки, поставь на паузу": ["media"],
     "Аки, следующий трек": ["media"],
+    "Аки, зайди на канал Александра Пушного": ["channel"],
+    "Аки, включи последний ролик с канала Наука": ["video_by_date"],
+    "Аки, выбери канал номер два": ["channel_pick"],
+    "Аки, включи последний ролик": ["video_by_date"],
 }
 
 
-def check(root):
+CHANNEL_CASES = {
+    "Аки, включи последний ролик": ["video_by_date"],
+    "Аки, а теперь включи предыдущий": ["video_by_date"],
+    "Аки, покажи последний выпуск": ["video_by_date"],
+    "Аки, включи предыдущий ролик": ["video_by_date"],
+    "Аки, зайди на канал Александра Пушного": ["channel"],
+    "Аки, включи последний ролик с канала Наука": ["video_by_date"],
+    "Аки, выбери канал номер два": ["channel_pick"],
+    "Аки, покажи последнее видео": ["video_by_date"],
+}
+
+
+def check(root, *, channel_voices=False):
     with TemporaryDirectory() as directory:
         db = Store(Path(directory))
         voice = Voice(db, None, None, None)
@@ -41,7 +57,19 @@ def check(root):
         rec = Recognizer(root)
         detector = vad(root)
         passed = 0
-        for question, wanted in CASES.items():
+        voices = (
+            ("baya", "kseniya", "xenia", "aidar", "eugene")
+            if channel_voices
+            else ("baya",)
+        )
+        cases = CHANNEL_CASES if channel_voices else CASES
+        trials = [
+            (speaker, question, wanted)
+            for speaker in voices
+            for question, wanted in cases.items()
+        ]
+        for speaker, question, wanted in trials:
+            db.set("speaker", speaker)
             audio = np.pad(resample(voice.render(question), 24000), (3200, 24000))
             detector.reset()
             for pos in range(0, len(audio) - 511, 512):
@@ -64,13 +92,14 @@ def check(root):
             passed += ok
             print(
                 "OK" if ok else "REVIEW",
+                speaker,
                 text,
                 routes,
                 "confidence",
                 confident,
                 flush=True,
             )
-        print(f"Routed with wake word and confidence threshold: {passed}/{len(CASES)}")
+        print(f"Routed with wake word and confidence threshold: {passed}/{len(trials)}")
         db.close()
         return passed
 
@@ -78,4 +107,10 @@ def check(root):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("models", type=Path)
-    check(parser.parse_args().models)
+    parser.add_argument(
+        "--channel-voices",
+        action="store_true",
+        help="Check eight channel phrases with five synthetic voices",
+    )
+    args = parser.parse_args()
+    check(args.models, channel_voices=args.channel_voices)
