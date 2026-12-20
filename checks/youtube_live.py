@@ -97,7 +97,11 @@ def probe():
                     text = e.run("Номер " + str(matches[0]), "voice")
             if e.reference.channel:
                 answer = e.run("Включи последний ролик", "voice")
-                state = "verified" if e.reference.video else "unverified video"
+                state = "verified link" if e.reference.video else "unverified video"
+                if e.reference.video:
+                    expected_url = youtube.ORIGIN + "/watch?v=" + e.reference.video
+                    if e.desktop.site.call_args.args != (expected_url,):
+                        raise RuntimeError("Unexpected browser destination")
                 if not e.reference.video:
                     inspect_public_feed(e.reference.channel)
             elif e.reference.selection:
@@ -110,11 +114,10 @@ def probe():
                 flush=True,
             )
             results.append(state)
-    print("Live results verified:", results.count("verified"), "of", len(CASES))
-    if "verified" not in results:
-        print(
-            "No live videos confirmed. Network, identity and availability must be checked separately."
-        )
+    count = results.count("verified link")
+    print("Live public links verified:", count, "of", len(CASES), "(no playback)")
+    if count != len(CASES):
+        raise SystemExit("Some channels or publication links could not be confirmed.")
 
 
 if __name__ == "__main__":

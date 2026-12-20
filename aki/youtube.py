@@ -67,7 +67,7 @@ def _text(value):
             return value[key]
     return "".join(
         x.get("text", "")
-        for x in value.get("runs", [])
+        for x in _list(value.get("runs"))
         if isinstance(x, dict) and isinstance(x.get("text"), str)
     )
 
@@ -317,10 +317,17 @@ def _rank(query, inflected, item):
     if not compact or len(compact) > 150:
         return 0
     for spelling in exact:
-        if len(spelling) >= 4 and (
-            SequenceMatcher(None, spelling, compact).ratio() >= 0.82
-            or spelling in compact
+        if (
+            len(spelling) >= 3
+            and compact.startswith(spelling)
             and len(compact) <= len(spelling) + 9
+        ) or (
+            len(spelling) >= 4
+            and (
+                SequenceMatcher(None, spelling, compact).ratio() >= 0.82
+                or spelling in compact
+                and len(compact) <= len(spelling) + 9
+            )
         ):
             return 1
     return 0
@@ -350,19 +357,61 @@ def search(name, cancelled=lambda: False):
     return suitable, len(suitable) == 1 and ranked[0][0] >= 2
 
 
+PUBLIC_LINK = "public_link"
+
+
+def _public_link(channel, video):
+    """Validate public YouTube embed metadata when the anonymous page has no player.
+
+    This confirms only a public link, never the user's playback permissions.
+    Never interpret embed HTML or pass an external URL to a browser.
+    """
+    message = (
+        "Не удалось подтвердить публичную ссылку на ролик. Проверьте доступ к YouTube."
+    )
+    data = read(
+        "/oembed", {"url": ORIGIN + "/watch?v=" + video, "format": "json"}, limit=64000
+    )
+    try:
+        item = json.loads(data)
+    except (ValueError, RecursionError):
+        raise Clarify(message) from None
+    author = _at(item, "author_url")
+    thumb = _at(item, "thumbnail_url")
+    if (
+        _at(item, "type") != "video"
+        or _at(item, "provider_name") != "YouTube"
+        or not isinstance(author, str)
+        or not isinstance(thumb, str)
+        or not re.fullmatch(
+            r"https://i[0-9]*\.ytimg\.com/vi(?:_webp)?/"
+            + re.escape(video)
+            + "/[^/?#]+",
+            thumb,
+        )
+        or direct(address(author)).key != channel
+    ):
+        raise Clarify(message)
+    return PUBLIC_LINK
+
+
 def verify_video(channel, video):
-    """Only a public, playable item from this exact channel can reach the browser."""
+    """Check player identity first. A public link alone cannot prove playback."""
     if not re.fullmatch(CHANNEL, channel) or not re.fullmatch(VIDEO, video):
         raise Clarify(UNCONFIRMED)
     page = read("/watch", {"v": video}).decode("utf-8", "replace")
     player = _json(page, "ytInitialPlayerResponse")
     details = player.get("videoDetails")
     status = _at(player, "playabilityStatus", "status")
+    if status == "LOGIN_REQUIRED" and details is None:
+        return _public_link(channel, video)
     if _at(details, "videoId") != video or _at(details, "channelId") != channel:
         raise Clarify(
             "Не удалось подтвердить доступность и автора видео. Воспроизведение отменено."
         )
-    if any(details.get(flag) is True for flag in ("isUpcoming", "isPrivate", "isLive")):
+    if status == "LIVE_STREAM_OFFLINE" or any(
+        details.get(flag) is True for flag in ("isUpcoming", "isPrivate", "isLive")
+    ):
         return False
     if status != "OK":
         raise Clarify(

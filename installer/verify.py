@@ -36,8 +36,12 @@ def verify_package(root):
 
     for source in Path(get_path()).iterdir():
         packed = exe.parent / "_internal/pymorphy3_dicts_ru/data" / source.name
-        if source.is_file() and (not packed.is_file() or packed.read_bytes() != source.read_bytes()):
-            raise RuntimeError("Russian dictionary data missing or corrupt: " + source.name)
+        if source.is_file() and (
+            not packed.is_file() or packed.read_bytes() != source.read_bytes()
+        ):
+            raise RuntimeError(
+                "Russian dictionary data missing or corrupt: " + source.name
+            )
     for package in (
         "media/control",
         "foundation",

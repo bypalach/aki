@@ -117,6 +117,11 @@ def smoke(app, output, models=None):
         if not timer_answer.startswith("Напомню") or len(db.rows("alarm")) != 1:
             raise RuntimeError("timer locale: " + timer_answer)
         log("OK Qt / SQLite / router / timer")
+        from aki.youtube import nominative
+
+        if nominative("Анны Ивановой") != "анна иванова":
+            raise RuntimeError("Russian dictionary check failed")
+        log("OK offline channel name morphology")
         if os.name == "nt":
             import win32crypt, win32gui, pycaw.pycaw, win32com.client  # noqa: F401
 

@@ -16,7 +16,9 @@ YT_NS = "{http://www.youtube.com/xml/schemas/2015}"
 UNSURE = "Не удалось подтвердить канал и даты публикации. Видео не открыто."
 NUMBER = r"[1-5]|один|два|три|четыре|пять|первый|второй|третий|четвертый|пятый"
 ANSWERS = re.compile(
-    r"(?:(?:выбери|открой|давай) )?(?:номер )?(" + NUMBER + r")(?: канал| вариант)?"
+    r"(?:(?:выбери|открой|давай) )?(?:канал )?(?:номер )?("
+    + NUMBER
+    + r")(?: канал| вариант)?"
 )
 
 
@@ -38,13 +40,22 @@ def publications(data, channel, now=None):
     now = now or datetime.now(timezone.utc)
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
-        if root.tag != ATOM + "feed" or root.findtext(YT_NS + "channelId") != channel:
+        # Public YouTube feeds may omit UC at the root only. Entries carry
+        # the complete, case-sensitive ID and must all match the same channel.
+        if (
+            not re.fullmatch(yt.CHANNEL, channel)
+            or root.tag != ATOM + "feed"
+            or len(root.findall(YT_NS + "channelId")) != 1
+            or root.findtext(YT_NS + "channelId") not in (channel, channel[2:])
+        ):
             raise ValueError
         videos = {}
         for item in root.findall(ATOM + "entry"):
             video = item.findtext(YT_NS + "videoId") or ""
             if (
-                item.findtext(YT_NS + "channelId") != channel
+                len(item.findall(YT_NS + "channelId")) != 1
+                or len(item.findall(YT_NS + "videoId")) != 1
+                or item.findtext(YT_NS + "channelId") != channel
                 or not re.fullmatch(yt.VIDEO, video)
                 or video in videos
                 or len(item.findall(ATOM + "published")) != 1
@@ -122,20 +133,28 @@ def _show(e, card, playback, silent=False):
     for date, video in feed[:5]:
         if e.cancelled():
             raise InterruptedError()
-        if not yt.verify_video(card.key, video):
+        check = yt.verify_video(card.key, video)
+        if not check:
             continue
         if e.cancelled():
             raise InterruptedError()
         e.desktop.site(yt.ORIGIN + "/watch?v=" + video)
         e.dialogue.set(e.origin, site="youtube", channel=card.key, video=video)
-        return "Открыл ролик от " + date.strftime("%d.%m.%Y, %H:%M UTC") + "."
+        stamp = date.strftime("%d.%m.%Y, %H:%M UTC")
+        if check == yt.PUBLIC_LINK:
+            return (
+                "Открыл ссылку на ролик от "
+                + stamp
+                + ". Для просмотра YouTube может запросить вход."
+            )
+        return "Открыл ролик от " + stamp + "."
     raise Clarify("Не удалось найти доступный опубликованный ролик в ленте канала.")
 
 
 def install(e):
     def request(m):
         args = m.groupdict()
-        name = (args.get("name") or "").strip(' ,«»"')
+        name = (args.get("name") or "").strip(' ,«»"!?')
         ref = e.reference
         silent = bool(args.get("silent"))
         playback = ""
