@@ -188,3 +188,16 @@ def test_installer_rejects_wrong_windows_file_version(monkeypatch):
     verify_version(Path("AKI.exe"), "0.1.4")
     with pytest.raises(RuntimeError):
         verify_version(Path("AKI.exe"), "0.1.3")
+
+
+def test_verifier_traverses_bundled_voice_folder(tmp_path):
+    import re
+    from installer.bundle_voice import ENTRY
+
+    exe = tmp_path / "AKI.exe"
+    exe.write_bytes(b"test")
+    script = tmp_path / "check.ps1"
+    verifier(script, [(exe, "AKI.exe"), (exe, ENTRY)])
+    text = script.read_text("utf-8-sig")
+    rule = re.search(r"\$Name -match '([^']+)'\) \{ \$Folders.Push", text)
+    assert rule and re.match(rule[1], ENTRY.split("/")[0])

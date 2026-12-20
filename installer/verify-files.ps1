@@ -37,7 +37,7 @@ try {
                 continue
             }
             if ($Item.Attributes -band [IO.FileAttributes]::Directory) {
-                if ($Name -match '^(_internal|docs|examples|licenses)(/|$)') { $Folders.Push($Item) }
+                if ($Name -match '^(_internal|docs|examples|licenses|offline)(/|$)') { $Folders.Push($Item) }
                 continue
             }
             if (-not $Expected.ContainsKey($Name)) {
