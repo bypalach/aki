@@ -11,7 +11,7 @@ permissions:
 jobs:
   package:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +54,12 @@ jobs:
         if: inputs.acceptance
         shell: pwsh
         run: .\.venv-build\Scripts\python.exe -m checks.windows_speech
+      - name: Test installed Vosk download and actual Qwen3 reply with microphone off
+        if: inputs.acceptance
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
+          .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account --live-models
       - name: Check out the 0.1.3 baseline
         if: inputs.acceptance
         uses: actions/checkout@v4

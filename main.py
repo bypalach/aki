@@ -101,8 +101,11 @@ def smoke(app, output, models=None):
             raise RuntimeError("capture failed")
         if "--check-builtin" in sys.argv:
             from checks.builtin_voice import verify as verify_voice
+
             samples = verify_voice(app, w)
-            log(f"OK offline default Russian voice / Baya / {samples} frames at 48 kHz / virtual output / no LLM")
+            log(
+                f"OK offline default Russian voice / Baya / {samples} frames at 48 kHz / virtual output / no LLM"
+            )
             w.clear_chat()
         # Diagnostics must never play through the user's real speakers.
         db.set("speak", False)
@@ -253,7 +256,38 @@ def smoke(app, output, models=None):
                         raise RuntimeError("GGUF selection")
                     log("OK offline GGUF / selection / lazy load")
 
-        if "--check-llm" in sys.argv or "--check-gguf" in sys.argv:
+        if "--check-live-models" in sys.argv:
+            from aki.models import valid
+
+            w.navigate(9)
+            for key in ("Речь RU", "Qwen3 1.7B"):
+                w.model_buttons[key].click()
+                deadline = time.monotonic() + 1200
+                while w.downloading:
+                    if time.monotonic() > deadline:
+                        w.cancel_download.set()
+                        raise RuntimeError("Model transfer timed out")
+                    app.processEvents()
+                    time.sleep(0.01)
+                if w.progress.value() != 100 or not valid(w.voice.root, key, full=True):
+                    raise RuntimeError(w.model_status.text())
+                if key == "Речь RU":
+                    if not w.ru_checked:
+                        raise RuntimeError("Vosk was not started")
+                    w.voice.rec.decoder(False)
+                    log(
+                        "OK installed online Vosk / download / SHA-256 / extract / decoder"
+                    )
+                else:
+                    w.use_model.click()
+                    if db.get("llm") != key:
+                        raise RuntimeError("Qwen3 selection failed")
+                    log("OK installed online Qwen3 1.7B / SHA-256 / selected")
+
+        if any(
+            flag in sys.argv
+            for flag in ("--check-llm", "--check-gguf", "--check-live-models")
+        ):
             db.set("mode", "Экономичный")
             db.set("llm", "Qwen3 1.7B")
             brain = w.engine.ai
@@ -265,14 +299,27 @@ def smoke(app, output, models=None):
                 confirmed.append((level, cmd)) or False
             )
             try:
-                reply = w.engine.run(
-                    "Переведи на английский слово радуга. Только перевод."
-                )
+                w.navigate(1)
+                db.set("hard_mute", True)
+                w.entry.setText("Переведи на английский слово радуга. Только перевод.")
+                w.send()
+                deadline = time.monotonic() + 450
+                while w.busy:
+                    if time.monotonic() > deadline:
+                        w.stop_work()
+                        raise RuntimeError("Qwen3 UI timeout")
+                    app.processEvents()
+                    time.sleep(0.01)
+                reply = w.reply.text()
+                if w.microphone != "off" or reply not in w.dialog.toPlainText():
+                    raise RuntimeError("Missing chat reply with microphone off")
                 if "rainbow" not in reply.lower():
                     raise RuntimeError(
                         "Qwen3 did not produce the expected translation: " + reply[:120]
                     )
-                log("OK Qwen3 1.7B / translation")
+                log(
+                    "OK Qwen3 1.7B / translation / keyboard to Qt chat / microphone off"
+                )
                 reply = w.engine.run("Выполни покажи текущее время")
                 if confirmed != [(1, "время")] or reply != "Отменено.":
                     raise RuntimeError(

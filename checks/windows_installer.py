@@ -147,7 +147,7 @@ def verify_data(root):
             raise RuntimeError("Could not restore both DPAPI speaker references.")
 
 
-def run(previous=None):
+def run(previous=None, live_models=False):
     guard()
     dist = ROOT / "dist"
     setup = dist / "AKI-Setup.exe"
@@ -238,14 +238,36 @@ def run(previous=None):
                     ]
                     if release == __version__:
                         command.append("--check-builtin")
-                    subprocess.run(command, env=env, cwd=dest, check=True, timeout=240)
+                    online = live_models and step == "install"
+                    if online:
+                        command += [
+                            "--check-dir",
+                            str(dest.parent),
+                            "--check-live-models",
+                        ]
+                    probe = subprocess.run(
+                        command, env=env, cwd=dest, timeout=3000 if online else 300
+                    )
                     result = report.read_text(encoding="utf8").splitlines()
-                    if not result or result[-1] != "PASS":
+                    if probe.returncode or not result or result[-1] != "PASS":
+                        for line in result[-8:]:
+                            print(
+                                line.encode("ascii", "backslashreplace").decode(
+                                    "ascii"
+                                ),
+                                flush=True,
+                            )
                         raise RuntimeError(
                             "Installed application did not pass self-test."
                         )
                     for line in result:
-                        if line.startswith("OK offline default Russian voice"):
+                        if line.startswith(
+                            (
+                                "OK offline default Russian voice",
+                                "OK installed online",
+                                "OK Qwen3",
+                            )
+                        ):
                             print(line, flush=True)
                     print("OK installed application / HTTPS / PDF", flush=True)
         finally:
@@ -275,4 +297,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--previous", type=Path, help="Built 0.1.3 checkout for upgrade and rollback"
     )
-    run(parser.parse_args().previous)
+    parser.add_argument(
+        "--live-models",
+        action="store_true",
+        help="Download Vosk RU and Qwen3 1.7B in a temporary profile",
+    )
+    args = parser.parse_args()
+    if args.live_models and args.previous:
+        parser.error("--live-models requires a clean installation")
+    run(args.previous, args.live_models)
