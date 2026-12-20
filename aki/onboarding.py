@@ -49,7 +49,7 @@ STEPS = [
     (
         6,
         "Активация",
-        "Кнопка и Ctrl+Space слушают одну фразу. Для постоянного режима нажмите «Слушать по имени». Свободное обращение включается отдельно.",
+        "Кнопка и Ctrl+Space слушают одну фразу. Для постоянного режима нажмите «По имени в фоне». Свободное обращение включается отдельно.",
     ),
     (
         0,
@@ -108,10 +108,10 @@ def startup(w):
         w.stack.setCurrentIndex(0)
         if not w.db.get("onboarded"):
             w.wizard(0)
-        if w.voice.speech_enabled() and w.voice.can_speak():
-            w.voice.speak(w.greeting())
         if w.db.get("listen_start", False) and not w.db.get("hard_mute", False):
             w.toggle_mic("continuous")
+        if w.voice.speech_enabled() and w.voice.can_speak():
+            w.voice.speak(w.greeting())
 
     if not w.db.get("splash", True) or not w.db.get("anim", True):
         ready()

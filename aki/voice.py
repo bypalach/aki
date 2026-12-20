@@ -224,14 +224,16 @@ class Recognizer:
             result["spk"] = self.extractor.compute(stream)
             result["spk_frames"] = frames
 
-    def decode(self, x, *, check_name=True, legacy=False, enrollment=False):
+    def decode(
+        self, x, *, check_name=True, legacy=False, enrollment=False, identify=True
+    ):
         r = self.decoder(legacy)
         with self.guard:
             r.SetWords(True)
             pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
             r.AcceptWaveform(pcm)
             result = json.loads(r.FinalResult())
-            if not legacy:
+            if not legacy and identify:
                 self.embed(x, result)
                 if "spk" in result:
                     result["broadband"] = broadband_noise(x)
@@ -249,6 +251,12 @@ class Recognizer:
                         result["spk_noise"] = alternate["spk"]
             if check_name:
                 self.resolve_name(result, pcm)
+                if not enrollment:
+                    from .discord_speech import discord_command
+
+                    corrected = discord_command(self.model, result, pcm)
+                    if corrected:
+                        result["discord_command"] = corrected
             return result
 
     def resolve_name(self, result, pcm):
@@ -395,11 +403,14 @@ class Voice:
         if self.capture and self.capture.is_alive():
             raise ValueError("Сначала остановите микрофон.")
         self.stop()
+        self.manual_until = 0
         self.cancel = threading.Event()
         self.capture = threading.Thread(target=self.listen, args=(mode,), daemon=True)
         self.capture.start()
 
     def speaker_model(self, mode):
+        if mode not in ("enroll", "probe") and not self.db.get("verify", True):
+            return None
         if mode != "enroll" and self.profile.legacy():
             return "Диктор Vosk"
         return "Диктор"
@@ -407,6 +418,9 @@ class Voice:
     def recognize(self, x, mode="once"):
         if mode == "enroll":
             return self.rec.decode(x, enrollment=True)
+        if mode != "probe" and not self.db.get("verify", True):
+            # No profile read, legacy dependency or embedding in explicit any-voice mode.
+            return self.rec.decode(x, check_name=mode != "draft", identify=False)
         if mode == "draft":
             return self.rec.decode(
                 x, check_name=False, legacy=self.speaker_model(mode) == "Диктор Vosk"
@@ -446,13 +460,16 @@ class Voice:
                 start = time.monotonic()
                 until = start + 18
                 follow_until = 0
+                follow_epoch = None
                 signal = False
                 quiet = False
                 blocks = 0
                 overlap = False
                 while not self.cancel.is_set():
                     now = time.monotonic()
-                    if follow_until and now >= follow_until:
+                    if follow_until and (
+                        now >= follow_until or follow_epoch != self.epoch
+                    ):
                         follow_until = 0
                         detector.reset()
                         self.notify("voice_step", "EXPIRED")
@@ -521,6 +538,15 @@ class Voice:
                                 and time.monotonic() < self.manual_until
                             )
                             self.manual_until = 0
+                            if follow_until and (
+                                time.monotonic() >= follow_until
+                                or follow_epoch != self.epoch
+                            ):
+                                self.notify("voice_step", "EXPIRED")
+                                follow_until = 0
+                                if mode == "once":
+                                    break
+                                continue
                             # One segment consumes the wake even if verification fails.
                             # Its samples are never merged with the shorter wake word.
                             source = (
@@ -533,6 +559,7 @@ class Voice:
                                 "continuous",
                                 "once",
                             ):
+                                follow_epoch = self.epoch
                                 follow_until = time.monotonic() + FOLLOWUP_SECONDS
                                 until = follow_until
                                 continue

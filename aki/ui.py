@@ -40,6 +40,7 @@ from .voice import Voice, devices
 from . import audio_status
 from .audio_status import Issue
 from .profile import DEFAULT_THRESHOLD, VoiceError
+from .voice_log import log_command
 from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
@@ -464,7 +465,13 @@ class Window(QMainWindow):
             w.setAlignment(Qt.AlignCenter)
         home.addWidget(self.core, 1)
         home.addWidget(self.state_text)
-        home.addWidget(row(None, self.mic_pill, None))
+        self.background_button = button(
+            "По имени в фоне", self.toggle_background, "chip"
+        )
+        self.background_button.setToolTip(
+            "Оставляет микрофон включённым, в том числе в трее. Повторное нажатие полностью отключает его."
+        )
+        home.addWidget(row(None, self.mic_pill, self.background_button, None))
         home.addWidget(self.reply)
         self.shortcuts_row = row(
             None,
@@ -799,6 +806,19 @@ class Window(QMainWindow):
         if self.core.anim and self.core.state == "Ответ" and ticket == self.voice.epoch:
             self.core.envelope.feed(due, bars)
 
+    def toggle_background(self):
+        if self.microphone == "continuous":
+            self.hard_mute()
+        elif self.microphone == "off":
+            self.toggle_mic("continuous")
+        else:
+            self.error("Завершите текущую запись перед фоновым прослушиванием.")
+
+    def set_any_voice(self, enabled):
+        self.db.set("verify", not enabled)
+        self.match_bar.reset()
+        self.voice_step("ANY" if enabled else "OWNER")
+
     def voice_step(self, code):
         if code not in diag.STEPS:
             return
@@ -828,7 +848,9 @@ class Window(QMainWindow):
 
     @Slot(str, object)
     def event_received(self, key, value):
-        if key == "voice_step":
+        if key == "voice_journal":
+            self.refresh_events()
+        elif key == "voice_step":
             self.voice_step(value)
         elif key == "error":
             if value.startswith("Синтез"):
@@ -874,6 +896,12 @@ class Window(QMainWindow):
                 ):
                     self.voice_step("MIC_OFF")
             self.microphone = value
+            self.any_voice.setEnabled(value == "off")
+            self.inputs.setEnabled(value == "off")
+            self.background_button.setEnabled(value in ("off", "continuous"))
+            self.background_button.setText(
+                "Отключить фон" if value == "continuous" else "По имени в фоне"
+            )
             self.level_button.setEnabled(value == "off")
             self.probe_button.setEnabled(value == "off")
             self.discard_button.setEnabled(value == "off")
@@ -899,8 +927,13 @@ class Window(QMainWindow):
                 if value == "level"
                 else "●  Запись в WAV"
                 if value == "record"
+                else "●  Микрофон включён • "
+                + ("свободно" if self.db.get("free", False) else "по имени")
+                if value == "continuous"
                 else "●  Микрофон включён"
             )
+            if value in ("continuous", "once") and not self.db.get("verify", True):
+                self.mic_status.setText(self.mic_status.text() + " • любой голос")
             self.mic_status.setStyleSheet("color:#b4a8bd" if off else "color:#eb96b2")
             self.mic_caption.setText(self.mic_status.text().lstrip("● "))
             self.mic_light.active = not off
@@ -910,6 +943,9 @@ class Window(QMainWindow):
                 view.style().unpolish(view)
                 view.style().polish(view)
             self.mic_button.setText("Говорить" if off else "Отключить")
+            if self.tray:
+                self.tray_listen.setEnabled(off)
+            self.free_voice.setEnabled(off)
             if self.tray:
                 self.tray.setToolTip("AKI • " + self.mic_status.text())
                 self.tray.setIcon(self.windowIcon() if off else icon(6, "#eb96b2", 48))
@@ -946,6 +982,16 @@ class Window(QMainWindow):
 
     def heard(self, mode, x, result):
         ticket = self.voice.cancel
+        addressed = False
+
+        def journal(state):
+            if (
+                addressed
+                and not ticket.is_set()
+                and log_command(self.db, result.get("text", ""), state)
+            ):
+                self.bus.event.emit("voice_journal", None)
+
         try:
             if mode == "draft":
                 # Dictation has its own non-executing destination. Never pass
@@ -975,27 +1021,35 @@ class Window(QMainWindow):
                 if mode != "continuous":
                     self.bus.event.emit("error", diag.STEPS["ASR_EMPTY"])
                 return
-            if (
-                WAKE.fullmatch(text)
-                and mode in ("once", "continuous")
-                and not self.engine.sleeping
-            ):
+            if WAKE.fullmatch(text) and mode in ("once", "continuous"):
                 if not self.profile.confident(result):
                     raise VoiceError("UNCLEAR", diag.STEPS["UNCLEAR"])
                 self.bus.event.emit("voice_step", "WAIT")
                 return True
-            if WAKE.match(text):
+            named = bool(WAKE.match(text))
+            # Do not transcribe arbitrary room speech in free mode. A wake alone
+            # is not a command. Log only after the owner gate (when enabled).
+            addressed = mode in ("once", "followup") or (mode == "continuous" and named)
+            if named:
                 self.bus.event.emit("voice_step", "NAME")
+            # During sleep only an explicit wake command is allowed. A valid
+            # follow-up inherits the name, never a previous speaker decision.
+            request = result
+            if mode == "followup" and self.engine.sleeping and not named:
+                request = dict(result, text="аки " + text)
             cmd = self.profile.authorize(
-                result,
+                request,
                 mode in ("once", "interrupt", "followup"),
                 self.engine.sleeping,
                 lambda v: self.bus.event.emit("match", v),
-                require_owner=mode == "followup",
+                require_owner=mode == "followup" and self.db.get("verify", True),
             )
             if cmd:
-                if self.db.get("verify", True) or mode == "followup":
-                    self.bus.event.emit("voice_step", "VERIFIED")
+                self.bus.event.emit(
+                    "voice_step", "VERIFIED" if self.db.get("verify", True) else "ANY"
+                )
+                if mode in ("once", "continuous", "followup"):
+                    cmd = result.get("discord_command") or cmd
                 now = time.monotonic()
                 if (
                     mode == "continuous"
@@ -1005,6 +1059,7 @@ class Window(QMainWindow):
                     self.bus.event.emit("voice_step", "DUPLICATE")
                     return
                 self.recent_voice = (cmd, now)
+                journal("manual" if mode == "once" else "command")
                 self.bus.post.emit(
                     lambda: (
                         self.submit(cmd, "voice")
@@ -1019,6 +1074,8 @@ class Window(QMainWindow):
                     "voice_step", "SLEEP" if self.engine.sleeping else "NO_NAME"
                 )
         except VoiceError as e:
+            if e.code == "UNCLEAR":
+                journal("confidence")
             self.bus.event.emit("voice_step", e.code)
             self.bus.event.emit("error", str(e))
         except Exception as e:
@@ -1060,13 +1117,19 @@ class Window(QMainWindow):
                 self.event_received("mic", "off")
                 self.error(str(exc))
             return
+        denied = audio_status.denied()
+        if denied or self.inputs.currentText().startswith("Недоступно"):
+            issue = Issue.DENIED if denied else Issue.CHANGED
+            self.event_received("mic_issue", issue)
+            self.event_received("mic", "off")
+            return
         try:
             required = ("Речь RU", self.voice.speaker_model(mode), "Silero VAD")
         except ValueError as e:
             self.voice_step("PROFILE")
             self.navigate(6)
             return self.error(str(e))
-        missing = [k for k in required if not valid(self.voice.root, k)]
+        missing = [k for k in required if k and not valid(self.voice.root, k)]
         if missing:
             self.voice_step("PACK")
             self.navigate(9)
@@ -1111,6 +1174,7 @@ class Window(QMainWindow):
         self.menu = QMenu(self)
         self.menu.addAction("Открыть", self.restore)
         self.menu.addAction("Виджет", self.toggle_widget)
+        self.tray_listen = self.menu.addAction("Слушать в фоне", self.toggle_background)
         self.menu.addAction("Остановить микрофон", self.hard_mute)
         self.menu.addAction("Выйти", self.quit)
         self.tray.setContextMenu(self.menu)
@@ -1349,7 +1413,24 @@ class Window(QMainWindow):
         self.events.setMinimumHeight(180)
         self.pages[12].addWidget(self.events)
         self.pages[12].addWidget(
-            button("Очистить журнал", lambda: self.clear_kind("event"))
+            row(
+                button("Копировать строку", self.copy_event),
+                button("Очистить журнал", lambda: self.clear_kind("event")),
+                None,
+            )
+        )
+
+    def copy_event(self):
+        item = self.events.currentItem()
+        if item:
+            QApplication.clipboard().setText(item.text())
+        else:
+            self.error("Выберите строку журнала.")
+
+    def refresh_events(self):
+        self.events.clear()
+        self.events.addItems(
+            [f"{t}   {body}" for _, body, _, t in self.db.rows("event")]
         )
 
     def refresh_diagnostics(self):
@@ -1466,10 +1547,7 @@ class Window(QMainWindow):
         self.filter_commands(self.command_filter.text())
         if self.stack.currentIndex() == 12:
             self.refresh_diagnostics()
-        self.events.clear()
-        self.events.addItems(
-            [f"{t}   {body}" for _, body, _, t in self.db.rows("event")]
-        )
+        self.refresh_events()
         self.records.clear()
         self.finish_task.setVisible(self.kind.currentData() in ("task", "done"))
         self.finish_task.setText(
@@ -1510,7 +1588,7 @@ class Window(QMainWindow):
             ["Кратко", "Обычно", "Подробно"],
         )
         l = self.pages[6]
-        l.addWidget(label("УСТРОЙСТВА", "tag"))
+        l.addWidget(label("ГОЛОСОВОЕ УПРАВЛЕНИЕ", "tag"))
         self.input_info = label(
             "Выберите микрофон или используйте устройство Windows по умолчанию.",
             "muted",
@@ -1528,6 +1606,53 @@ class Window(QMainWindow):
             "Диагностика · " + diag.line("MIC_OFF"), "muted", True
         )
         l.addWidget(self.voice_diagnostic)
+        l.addWidget(
+            row(
+                button(
+                    "Копировать диагностику",
+                    lambda: QApplication.clipboard().setText(
+                        self.voice_diagnostic.text()
+                    ),
+                    "chip",
+                ),
+                None,
+            )
+        )
+        self.any_voice = QCheckBox("Принимать команды от любого голоса")
+        self.any_voice.setChecked(not self.db.get("verify", True))
+        self.any_voice.toggled.connect(self.set_any_voice)
+        l.addWidget(self.any_voice)
+        l.addWidget(
+            label(
+                "При включении проверка владельца отключена. Команду может произнести кто угодно. Профиль сохраняется. Перед изменением остановите микрофон.",
+                "muted",
+                True,
+            )
+        )
+        self.listen_start = self.pref(
+            6, "Слушать в фоне при запуске AKI", "listen_start", False
+        )
+        l.addWidget(
+            label(
+                "Полное отключение микрофона сохраняется и после перезапуска. Для возобновления нажмите «По имени в фоне» на главной.",
+                "muted",
+                True,
+            )
+        )
+        self.voice_log = self.pref(
+            6,
+            "Записывать текст обращений в журнал событий на этом ПК",
+            "voice_log",
+            False,
+        )
+        l.addWidget(
+            label(
+                "Включайте с согласия говорящего. Журнал хранит распознанные команды без аудио. Фильтр может пропустить личные сведения. Проверяйте строки перед отправкой.",
+                "muted",
+                True,
+            )
+        )
+        l.addWidget(label("УСТРОЙСТВА", "tag"))
         l.addWidget(self.input_info)
         self.inputs = QComboBox()
         self.outputs = QComboBox()
@@ -1561,19 +1686,16 @@ class Window(QMainWindow):
                     "Обновить устройства",
                     self.refresh_audio,
                 ),
-                button(
-                    "Слушать по имени / стоп", lambda: self.toggle_mic("continuous")
-                ),
+                button("По имени в фоне / стоп", self.toggle_background),
                 None,
             )
         )
-        self.pref(
+        self.free_voice = self.pref(
             6, "Свободное обращение без имени в режиме прослушивания", "free", False
         )
         self.pref(
             6, "Принимать «окей» за «Аки» (больше ложных срабатываний)", "okay", False
         )
-        self.pref(6, "Проверять владельца перед голосовыми командами", "verify", True)
         self.pref(6, "Порог совпадения, %", "threshold", DEFAULT_THRESHOLD, (30, 95))
         from .voice import DEFAULT_PAUSE_MS
 
@@ -2463,7 +2585,6 @@ class Window(QMainWindow):
         from .onboarding import setup
 
         setup(self)
-        self.pref(6, "Начинать прослушивание при запуске AKI", "listen_start", False)
         self.autorun = self.pref(
             11, "Запускать вместе с Windows", "autorun", False, after=self.set_autorun
         )

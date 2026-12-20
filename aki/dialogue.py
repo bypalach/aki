@@ -5,12 +5,39 @@ import re
 import time
 
 PREFIX = re.compile(
-    r"^(?:а теперь|теперь|ну|короче|м{2,}|пожалуйста|можешь|давай)[, ]+", re.I
+    r"^(?:(?:а теперь|теперь|ну|короче|м{2,}|пожалуйста|давай)"
+    r"|(?P<modal>(?:ты )?с?можешь(?: ли ты)?|можно))[, ]+",
+    re.I,
 )
-OPENING = re.compile(r"^(открой|покажи|запусти|зайди|перейди)(?:[- ]ка)?[, ]+", re.I)
+OPENING = re.compile(
+    r"^(открой|покажи|запусти|зайди|перейди|переключись|скажи|подскажи|"
+    r"включи|сделай|поставь|установи|сверни|разверни)(?:[- ]ка)?[, ]+",
+    re.I,
+)
 PAUSE = re.compile(r"^(?:мне|пожалуйста|м{2,}|ну|короче)[, ]+", re.I)
+# Only following a direct request («можешь открыть»). Do not rewrite arbitrary
+# words in a title or turn infinitives in a negative statement into commands.
+INFINITIVES = {
+    "открыть": "открой",
+    "запустить": "запусти",
+    "показать": "покажи",
+    "зайти": "зайди",
+    "перейти": "перейди",
+    "переключиться": "переключись",
+    "переключить": "переключи",
+    "сказать": "скажи",
+    "подсказать": "подскажи",
+    "включить": "включи",
+    "сделать": "сделай",
+    "поставить": "поставь",
+    "установить": "установи",
+    "свернуть": "сверни",
+    "развернуть": "разверни",
+}
+# Also protect a payload at the end of a sequence, before it has been split.
 DATA = re.compile(
-    r"^(?:найди|поищи|загугли|ищи|напечатай|введи текст|запиши|скопируй в буфер|запомни|прочитай|отправь) ",
+    r"\b(?:найди|поищи|загугли|ищи|напечатай|введи текст|запиши|скопируй в буфер|"
+    r"запомни|прочитай|отправь|пошли|добавь|напомни|канал|канала|канале) ",
     re.I,
 )
 
@@ -19,17 +46,32 @@ def spoken_request(text):
     """Remove discourse markers only before an imperative or its opening target."""
     text = " ".join(text.split())
     rest = text
+    modal = False
     while m := PREFIX.match(rest):
+        modal = modal or bool(m["modal"])
         rest = rest[m.end() :]
     if not rest:
         return text
+    if modal:
+        while gap := PAUSE.match(rest):
+            rest = rest[gap.end() :]
+        if verb := re.match(r"^([а-яё]+)[, ]+", rest, re.I):
+            imperative = INFINITIVES.get(verb[1].lower())
+            if imperative:
+                rest = imperative + " " + rest[verb.end() :]
+    rest = re.sub(
+        r"^переключи(?:[- ]ка)?[, ]+(?:пожалуйста[, ]+)?меня(?=[, ]+(?:на|в) )",
+        "переключись",
+        rest,
+        flags=re.I,
+    )
     if m := OPENING.match(rest):
         tail = rest[m.end() :]
         while gap := PAUSE.match(tail):
             tail = tail[gap.end() :]
         rest = m[1] + " " + tail
-    if not DATA.match(rest):
-        rest = re.sub(r"[, ]+пожалуйста$", "", rest, flags=re.I)
+    if not DATA.search(rest):
+        rest = re.sub(r"[, ]+пожалуйста[.!?]*$", "", rest, flags=re.I)
     return rest
 
 

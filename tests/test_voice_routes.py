@@ -274,3 +274,146 @@ def test_chat_rejects_unsupported_header_and_reports_error(window, monkeypatch, 
     assert "не поддерживаются" in w.reply.text()
     assert "[AI_FORMAT]" in diagnostics.report(w.db)
     assert w.engine.ai.model is None
+
+
+def test_background_without_speaker_model_then_restore_owner(
+    window, monkeypatch, qtbot
+):
+    w = window
+    original = w.profile.path.read_bytes()
+    assert not w.any_voice.isChecked() and not w.voice_log.isChecked()
+    w.any_voice.click()
+    assert w.db.get("verify") is False
+    readings = [
+        phrase("разговор рядом"),
+        phrase("аки", frames=20),
+        phrase("который час", owner=1),
+    ]
+    stream = fake_input(w, monkeypatch, readings)
+
+    def consume(n):
+        if w.voice.rec.decode.call_count == len(readings):
+            # The queued submission must be processed before the user mutes.
+            w.voice.cancel.wait(5)
+            raise OSError("end of synthetic stream")
+        return stream.read.return_value
+
+    stream.read.side_effect = consume
+    required = []
+    monkeypatch.setattr("aki.ui.valid", lambda root, key: required.append(key) or True)
+    with monkeypatch.context() as m:
+        m.setattr(w.profile, "load", Mock(side_effect=AssertionError("profile read")))
+        w.background_button.click()
+        qtbot.waitUntil(lambda: w.turn == 1 and not w.busy)
+        w.profile.load.assert_not_called()
+        assert w.microphone == "continuous"
+        assert "любой голос" in w.mic_status.text()
+        assert not w.any_voice.isEnabled()
+        w.background_button.click()
+        qtbot.waitUntil(lambda: w.microphone == "off")
+    assert ":" in w.reply.text()
+    assert required == ["Речь RU", "Silero VAD"]
+    assert all(
+        call.kwargs["identify"] is False for call in w.voice.rec.decode.call_args_list
+    )
+    assert "[WAIT]" in diagnostics.report(w.db)
+    assert "[ANY]" in diagnostics.report(w.db)
+    assert w.any_voice.isEnabled()
+    w.any_voice.click()
+    assert w.db.get("verify") is True
+    qtbot.waitUntil(lambda: not w.voice.capture.is_alive())
+    stream.read.side_effect = None
+    w.voice.rec.decode = Mock(return_value=phrase("аки открой блокнот", owner=1))
+    w.mic_button.click()
+    qtbot.waitUntil(lambda: w.microphone == "off")
+    assert w.last_voice_step == "MISMATCH" and w.turn == 1
+    assert w.profile.path.read_bytes() == original
+
+
+def test_no_profile_any_voice_and_mic_permissions(window, monkeypatch, qtbot):
+    w = window
+    w.profile.path.unlink()
+    fake_input(w, monkeypatch, [phrase("который час")])
+    w.voice.start = Mock()
+    w.background_button.click()
+    assert w.last_voice_step == "PROFILE"
+    w.any_voice.click()
+    w.probe_button.click()
+    assert w.last_voice_step == "PROFILE"
+    monkeypatch.setattr("aki.audio_status.denied", lambda: True)
+    w.background_button.click()
+    assert w.last_voice_step == "DENIED"
+    w.voice.start.assert_not_called()
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
+    w.voice.start = lambda mode: w.voice.listen(mode)
+    w.mic_button.click()
+    qtbot.waitUntil(lambda: w.turn == 1 and not w.busy)
+    assert ":" in w.reply.text() and w.microphone == "off"
+    assert not w.profile.path.exists()
+
+
+def test_background_startup_stop_has_priority(window, monkeypatch):
+    from aki.onboarding import startup
+
+    w = window
+    fake_input(w, monkeypatch, [])
+    w.db.set("onboarded", True)
+    w.db.set("splash", False)
+    w.voice.start = Mock(side_effect=lambda mode: w.event_received("mic", mode))
+    w.any_voice.click()
+    w.listen_start.click()
+    startup(w)
+    w.voice.start.assert_called_once_with("continuous")
+    w.background_button.click()
+    assert w.db.get("hard_mute") and w.voice.cancel.is_set()
+    w.event_received("mic", "off")
+    startup(w)
+    assert w.voice.start.call_count == 1 and w.microphone == "off"
+
+
+def test_sleep_requires_wake_even_with_free_mode_and_any_voice(window, qtbot):
+    w = window
+    w.any_voice.click()
+    w.free_voice.click()
+    w.heard("continuous", None, phrase("аки усни"))
+    qtbot.waitUntil(lambda: w.turn == 1 and not w.busy)
+    assert w.engine.sleeping
+    w.heard("continuous", None, phrase("проснись"))
+    assert w.heard("continuous", None, phrase("аки")) is True
+    w.heard("followup", None, phrase("открой блокнот"))
+    qtbot.wait(20)
+    assert w.engine.sleeping and w.turn == 1
+    w.engine.desktop.app.assert_not_called()
+    assert w.heard("continuous", None, phrase("аки")) is True
+    w.heard("followup", None, phrase("проснись"))
+    qtbot.waitUntil(lambda: w.turn == 2 and not w.busy)
+    assert not w.engine.sleeping
+
+
+def test_opt_in_voice_journal_only_records_addressed_commands(window, qtbot):
+    w = window
+
+    def rows():
+        return [s for _, s, _, _ in w.db.rows("event") if s.startswith("Речь ·")]
+
+    w.heard("once", None, phrase("который час"))
+    qtbot.waitUntil(lambda: w.turn == 1 and not w.busy)
+    assert rows() == []
+    w.voice_log.click()
+    w.heard("continuous", None, phrase("разговор рядом"))
+    w.heard("continuous", None, phrase("аки открой блокнот", owner=1))
+    w.heard("interrupt", None, phrase("аки замолчи"))
+    assert rows() == []
+    w.heard("once", None, phrase("плохо слышно", conf=0.1))
+    assert len(rows()) == 1 and "плохо слышно" in rows()[0]
+    w.engine.catalog.resolve = Mock(return_value="Выбран Discord")
+    result = phrase("аки открой де с карты")
+    result["discord_command"] = "открой дискорд"
+    w.heard("continuous", None, result)
+    qtbot.waitUntil(lambda: w.turn == 2 and not w.busy)
+    w.engine.catalog.resolve.assert_called_once_with("дискорд")
+    assert len(rows()) == 2 and "аки открой де с карты" in rows()[0]
+    assert "де с карты" not in diagnostics.report(w.db)
+    w.voice_log.click()
+    w.heard("once", None, phrase("плохо слышно", conf=0.1))
+    assert len(rows()) == 2

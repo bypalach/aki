@@ -1,6 +1,9 @@
 """Speaker verification with Windows per-user DPAPI protection."""
 
+import stat
+
 import numpy as np
+
 from .core import WAKE, activate, clean
 
 DEFAULT_THRESHOLD = 68
@@ -107,8 +110,8 @@ class Profile:
             None,
             1,
         )
-        from tempfile import NamedTemporaryFile
         from pathlib import Path
+        from tempfile import NamedTemporaryFile
 
         with NamedTemporaryFile(
             dir=self.path.parent, suffix=".tmp", delete=False
@@ -129,29 +132,57 @@ class Profile:
 
     def present(self):
         try:
-            self.path.lstat()
+            if not stat.S_ISREG(self.path.lstat().st_mode):
+                raise VoiceError(
+                    "PROFILE",
+                    "Голосовой профиль недоступен. Проверьте файл профиля в папке AKI.",
+                )
+            return True
         except FileNotFoundError:
             return False
         except OSError:
             raise VoiceError(
                 "PROFILE",
-                "Голосовой профиль недоступен. Проверьте права доступа Windows.",
+                "Голосовой профиль недоступен. Проверьте права чтения папки AKI.",
             ) from None
-        return True
 
     def load(self, *, noisy=False):
         if not self.present():
-            raise VoiceError("PROFILE", "Зарегистрируйте голос в разделе «Голос».")
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль не найден. Зарегистрируйте голос в разделе «Голос».",
+            )
         try:
-            import win32crypt
-
-            if self.path.is_symlink() or not self.path.is_file():
-                raise ValueError("Недопустимый путь к профилю.")
             with self.path.open("rb") as file:
                 encrypted = file.read(16385)
-            if not 0 < len(encrypted) <= 16384:
-                raise ValueError("Неверный размер профиля.")
+        except OSError:
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль недоступен. Проверьте права чтения файла профиля.",
+            ) from None
+        if not 0 < len(encrypted) <= 16384:
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль недоступен. Неверный размер файла. Проверьте резервную копию.",
+            )
+        try:
+            import win32crypt
+        except ImportError:
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль недоступен. Проверьте установку AKI и Windows DPAPI. Запишите образцы заново только при необходимости.",
+            ) from None
+        try:
             data = win32crypt.CryptUnprotectData(encrypted, None, None, None, 1)[1]
+        except Exception:  # noqa: BLE001 — never expose provider diagnostics
+            # Windows may report the same error for corrupt data or a different
+            # account. Do not show raw exceptions or overwrite either profile.
+            raise VoiceError(
+                "PROFILE",
+                "Голосовой профиль недоступен. Не удалось расшифровать его через Windows DPAPI. "
+                "Проверьте исходную учётную запись Windows. Запишите образцы заново только при необходимости.",
+            ) from None
+        try:
             if data.startswith(DUAL_HEADER):
                 matrix = np.frombuffer(
                     data, dtype="f", offset=len(DUAL_HEADER)
@@ -159,52 +190,62 @@ class Profile:
                 primary, alternate = (unit(row) for row in matrix)
                 return alternate if noisy else primary
             return unit(np.frombuffer(data, dtype="f"))
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             raise VoiceError(
                 "PROFILE",
-                "Не удалось прочитать голосовой профиль. Проверьте, что AKI запущена из той же учётной записи Windows. Профиль сохранён. Запишите образцы заново только при необходимости.",
+                "Голосовой профиль недоступен. Неподдерживаемый формат или повреждение данных. Проверьте резервную копию.",
             ) from None
 
     def legacy(self):
         """Pre-0.1.3 DPAPI profiles have exactly 128 floats. Never convert vectors."""
-        if not self.present():
-            return False
-        return self.load().size == VOSK_DIM
+        return self.present() and self.load().size == VOSK_DIM
 
     def verify_speaker(self, result, indicator):
         """Apply the same owner threshold in normal and non-executing modes."""
         # No second try after a failed comparison. Only the acoustic condition
         # selects a reference, neither the transcript nor the match score.
         reference = self.load(noisy=True) if result.get("broadband") else self.load()
-        if result.get("spk_frames", 0) < 65:
+        frames = result.get("spk_frames", 0)
+        if not isinstance(frames, (int, np.integer)) or frames < 65:
             raise VoiceError(
-                "SHORT", "Голос не подтверждён. Скажите более длинную фразу."
+                "SHORT",
+                "Слишком мало речи для сравнения. Скажите более длинную фразу, например «Аки, скажи сколько сейчас времени».",
             )
         try:
             candidate = unit(result.get("spk"))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raise VoiceError(
-                "SHORT", "Недостаточно данных о голосе. Повторите более длинную фразу."
+                "SHORT",
+                "Не удалось выделить голос для сравнения. Скажите более длинную фразу без шума.",
             ) from None
         if reference.shape != candidate.shape:
-            raise VoiceError("PROFILE", "Профиль изменился. Повторите команду.")
+            raise VoiceError(
+                "PROFILE",
+                "Профиль изменился или не подходит к модели диктора. Проверьте модель в разделе «Голос».",
+            )
         score = float(reference @ candidate)
         # Keep the displayed whole number and the decision consistent at the boundary.
         level = min(100, max(0, int(score * 100 + 1e-5)))
         indicator(level)
         threshold = self.db.get("threshold", DEFAULT_THRESHOLD)
         if type(threshold) is not int or not 30 <= threshold <= 95:
-            raise ValueError("Проверьте порог совпадения в разделе «Голос».")
+            raise VoiceError("PROFILE", "Проверьте порог совпадения в разделе «Голос».")
         if level < threshold:
             raise VoiceError(
                 "MISMATCH",
-                "Голос не подтверждён. Голос не совпал с профилем. Повторите в тишине.",
+                "Голос не подтверждён. Голос не совпал с профилем владельца. Проверьте микрофон и повторите в тишине.",
             )
 
     @staticmethod
     def confident(result):
-        values = [w.get("conf", 0) for w in result.get("result", [])]
-        return bool(values and min(values) >= 0.48 and np.mean(values) >= 0.77)
+        words = result.get("result")
+        if not isinstance(words, (list, tuple)) or not words:
+            return False
+        values = [w.get("conf") if isinstance(w, dict) else None for w in words]
+        return bool(
+            all(type(value) in (float, int) and 0.48 <= value <= 1 for value in values)
+            and np.mean(values) >= 0.77
+        )
 
     def probe(
         self, samples, result, indicator=lambda x: None, *, step=lambda code: None
@@ -215,6 +256,9 @@ class Profile:
             step("SILENCE")
             return "Не удалось измерить уровень звука."
         level = float(np.sqrt(np.mean(x * x)))
+        if level == 0:
+            step("SILENCE")
+            return "Слабый вход • нет сигнала. Проверьте микрофон и устройство ввода."
         quality = (
             "Микрофон перегружен. Уменьшите усиление."
             if np.mean(abs(x) > 0.99) > 0.015

@@ -92,7 +92,8 @@ class Engine:
         self.state = lambda state: None
         self.register(
             "time",
-            r"(?:подскажи |скажи )?(?:пожалуйста )?(?:который час|сколько (?:сейчас )?времени|время)",
+            r"(?:подскажи |скажи )?(?:пожалуйста )?(?:который (?:сейчас )?час|"
+            r"сколько (?:сейчас )?времени|сейчас который час|время)",
             lambda m: datetime.now().strftime("%H:%M"),
             "Который час?",
         )
@@ -104,7 +105,7 @@ class Engine:
         )
         self.register(
             "sleep",
-            "усни|спи|засыпай",
+            "усни|спи|засыпай|засни|поспи|иди спать|ложись спать",
             lambda m: self.sleep(True),
             "Усни",
             remote=False,
@@ -185,8 +186,16 @@ class Engine:
     def context(self, site):
         self.dialogue.set(self.origin, site=site)
 
+    def _request(self, text):
+        raw = activate(text, True)
+        # The owner may already have named a scenario «Давай ...» or «Можешь ...».
+        scenario = self.skills.get("scenario")
+        if scenario and scenario.pattern.fullmatch(clean(raw)):
+            return raw
+        return spoken_request(raw)
+
     def match(self, s):
-        s = clean(spoken_request(activate(s, True)))
+        s = clean(self._request(s))
         # The generic app launcher also matches "включи …". Named skills
         # registered later (in particular the consent-gated recorder) take priority.
         fallback = None, None
@@ -206,7 +215,7 @@ class Engine:
         """
         if source == "model":
             return [text]
-        text = spoken_request(activate(text, True))
+        text = self._request(text)
         if source == "voice":
             # Vosk sometimes joins «открой-ка» and «мне». Only disambiguate
             # navigation to an explicit site followed by a channel request.

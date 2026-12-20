@@ -1,4 +1,4 @@
-"""Synthetic speech through the Qt microphone button using a private PCM source."""
+"""Synthetic speech through both Qt microphone controls using a private PCM source."""
 
 import os
 import sys
@@ -14,6 +14,16 @@ from aki.profile import references, sample_vectors
 from aki.storage import Store
 from aki.voice import resample, vad
 from checks.wake_pipeline import ENROLLMENT
+
+
+def blocks(data):
+    for pos in range(0, len(data) - 511, 512):
+        yield data[pos : pos + 512, None], False
+    # The device stays connected until the user actually switches listening off.
+    silence = np.zeros((512, 1), dtype="f")
+    while True:
+        time.sleep(512 / 16000)
+        yield silence, False
 
 
 def verify(root):
@@ -55,11 +65,11 @@ def verify(root):
         driver.query_devices.return_value = {"default_samplerate": 16000}
         stream = driver.InputStream.return_value.__enter__.return_value
         trials = [
-            (["Который час?"], "CLOCK"),
-            (["Открой Блокнот"], "APP"),
-            (["Открой Диспетчер задач"], "TASKMGR"),
-            (["Аки, который час?"], "CLOCK"),
-            (["Аки", "Который час?"], "CLOCK"),
+            ("ONCE", ["Который час?"], "CLOCK"),
+            ("ONCE", ["Открой Блокнот"], "APP"),
+            ("ONCE", ["Открой Диспетчер задач"], "TASKMGR"),
+            ("CONTINUOUS", ["Аки, который час?"], "CLOCK"),
+            ("CONTINUOUS", ["Аки", "Который час?"], "CLOCK"),
         ]
         with (
             patch.dict(sys.modules, sounddevice=driver),
@@ -67,30 +77,46 @@ def verify(root):
             patch("aki.voice.denied", return_value=False),
             patch("aki.audio_status.denied", return_value=False),
         ):
-            for i, (parts, route) in enumerate(trials, 1):
+            for i, (mode, parts, route) in enumerate(trials, 1):
                 data = np.concatenate([say(t) for t in parts])
-                stream.read.side_effect = iter(
-                    (data[pos : pos + 512, None], False)
-                    for pos in range(0, len(data) - 511, 512)
-                )
+                stream.read.side_effect = blocks(data)
+                # Synthetic trials can run faster than the duplicate guard.
+                w.recent_voice = ("", 0)
                 db.remove("diagnostic")
-                w.mic_button.click()
+                background = mode == "CONTINUOUS"
+                stopped = False
+                (w.background_button if background else w.mic_button).click()
                 end = time.monotonic() + 20
                 while time.monotonic() < end:
                     app.processEvents()
+                    if background and not stopped and w.turn == i and not w.busy:
+                        assert w.microphone == "continuous" and v.capture.is_alive()
+                        w.background_button.click()
+                        stopped = True
                     if (
                         w.microphone == "off"
                         and not w.busy
-                        and not v.capture.is_alive()
+                        and not (v.capture and v.capture.is_alive())
                     ):
                         app.processEvents()
                         if not w.busy:
                             break
                     time.sleep(0.005)
+                else:
+                    w.hard_mute()
+                    if v.capture:
+                        v.capture.join(5)
+                    raise TimeoutError(f"Qt {i} {route} did not finish")
                 codes = [row[1] for row in reversed(db.rows("diagnostic"))]
                 print("Qt", i, route, *codes, flush=True)
+                assert w.turn == i and not w.busy and w.microphone == "off"
+                assert mode in codes and "ASR_FAIL" not in codes
                 assert route in codes and "VERIFIED" in codes and "DONE" in codes
                 assert ("WAIT" in codes) == (len(parts) == 2)
+                if background:
+                    assert stopped and db.get("hard_mute")
+                    assert ("NAME" if len(parts) == 1 else "WAIT") in codes
+                    assert "MIC_OFF" in codes and "INPUT_END" in codes
             task.assert_called_once_with("Taskmgr.exe")
             w.engine.desktop.app.assert_called_once_with("блокнот")
             w.engine.ai.load.assert_not_called()

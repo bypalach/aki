@@ -124,23 +124,41 @@ class Brain:
         m = CAT[name]
         path = self.models_root / m.file
         try:
-            try:
-                info = path.stat()
-            except FileNotFoundError:
-                info = None
-            if info is None or not path.is_file() or path.is_symlink():
+            if path.is_symlink():
                 raise ModelError(
-                    f"Нет файла {name}. В «Моделях ИИ» скачайте его или выберите «Из GGUF».",
-                    "AI_MISSING",
+                    "Вместо GGUF выбрана ссылка. Импортируйте сам файл через «Из GGUF».",
+                    "AI_READ",
                 )
+            info = path.stat()
+            if not path.is_file():
+                raise ModelError(
+                    "Ожидался обычный файл GGUF. Повторите установку в «Моделях ИИ».",
+                    "AI_READ",
+                )
+        except FileNotFoundError as exc:
+            raise ModelError(
+                f"Нет файла {name}. В «Моделях ИИ» скачайте его или выберите «Из GGUF».",
+                "AI_MISSING",
+            ) from exc
         except OSError as exc:
             raise failure(exc, "file") from exc
         if info.st_size != m.size:
             raise ModelError(
-                f"Неверный размер файла {name}. Повторите загрузку в «Моделях ИИ».",
+                f"Неверный размер файла {name}. Получено {info.st_size} из {m.size} байт. "
+                "Повторите загрузку в «Моделях ИИ».",
                 "AI_SIZE",
             )
-        key = name, mode, path, info.st_mtime_ns
+        # An atomic import can replace a file while preserving size and mtime.
+        # Require the worker to validate the new file before reusing a model.
+        key = (
+            name,
+            mode,
+            path,
+            info.st_dev,
+            info.st_ino,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
         if self.key != key:
             self.unload()
             check_memory(m.size)

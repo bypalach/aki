@@ -4,6 +4,7 @@ import ctypes
 import errno
 import os
 import sys
+import struct
 import multiprocessing
 import time
 
@@ -83,6 +84,8 @@ def native_reason(text):
                 "unsupported architecture",
                 "unknown architecture",
                 "unsupported gguf",
+                "unsupported quantization",
+                "invalid gguf version",
                 "unknown pre-tokenizer",
             ),
         ),
@@ -101,6 +104,7 @@ def native_reason(text):
             "AI_CONTEXT",
             (
                 "failed to create context",
+                "failed to create llama_context",
                 "failed to initialize context",
                 "invalid n_ctx",
             ),
@@ -114,11 +118,15 @@ def native_reason(text):
 def failure(exc, phase, native=None):
     code = native or native_reason(str(exc))
     win = getattr(exc, "winerror", None)
-    if isinstance(exc, MemoryError) or win in (8, 14, 1455):
+    if (
+        isinstance(exc, MemoryError)
+        or win in (8, 14, 1455)
+        or getattr(exc, "errno", None) == errno.ENOMEM
+    ):
         code = "AI_RAM"
-    elif getattr(exc, "errno", None) == errno.EBADF:
+    elif phase == "stdio" or getattr(exc, "errno", None) == errno.EBADF:
         code = "AI_STDIO"
-    elif phase == "import" or win in (126, 193):
+    elif phase == "import" or win in (126, 127, 193):
         code = "AI_IMPORT"
     elif phase == "process":
         code = "AI_SPAWN"
@@ -181,7 +189,7 @@ def load_native(lib, path, options):
 
 
 def _worker(pipe, path, sha, options):
-    phase = "process"
+    phase = "stdio"
     model = None
     try:
         if ensure_output():
@@ -193,8 +201,12 @@ def _worker(pipe, path, sha, options):
                 "AI_HASH",
             )
         with path.open("rb") as f:
-            header = f.read(8)
-        if header[:4] != b"GGUF" or int.from_bytes(header[4:], "little") not in (2, 3):
+            header = f.read(24)
+        # Every supported GGUF chat model contains tensors and metadata.
+        if len(header) != 24:
+            raise ModelError(INSTRUCTIONS["AI_FORMAT"], "AI_FORMAT")
+        magic, version, tensors, fields = struct.unpack("<4sIQQ", header)
+        if magic != b"GGUF" or version not in (2, 3) or not tensors or not fields:
             raise ModelError(INSTRUCTIONS["AI_FORMAT"], "AI_FORMAT")
         phase = "import"
         pipe.send(("status", "AI_CHECKED"))
@@ -236,17 +248,22 @@ class LocalModel:
 
     def __init__(self, path, sha, engine, **options):
         self.engine = engine
-        ctx = multiprocessing.get_context("spawn")
-        self.pipe, child = ctx.Pipe()
-        self.process = ctx.Process(
-            target=_worker, args=(child, path, sha, options), daemon=True
-        )
         try:
+            ctx = multiprocessing.get_context("spawn")
+            self.pipe, child = ctx.Pipe()
             try:
+                self.process = ctx.Process(
+                    target=_worker, args=(child, path, sha, options), daemon=True
+                )
                 self.process.start()
-            except Exception as exc:
-                raise failure(exc, "process") from exc
-            child.close()
+            except BaseException:
+                self.pipe.close()
+                raise
+            finally:
+                child.close()
+        except Exception as exc:
+            raise failure(exc, "process") from exc
+        try:
             trace(engine.db, "AI_CHECK")
             self.engine.state("Проверяю GGUF")
             deadline = time.monotonic() + LOAD_TIMEOUT
@@ -265,7 +282,6 @@ class LocalModel:
                         else "Загружаю модель"
                     )
         except BaseException:
-            child.close()
             self.close()
             raise
 
@@ -287,6 +303,8 @@ class LocalModel:
             0xC0000017: "AI_RAM",
             0xC000012D: "AI_RAM",
             0xC0000135: "AI_IMPORT",
+            0xC0000139: "AI_IMPORT",
+            0xC000007B: "AI_IMPORT",
         }.get(status, "AI_EXIT")
         return ModelError(INSTRUCTIONS[code], code)
 

@@ -66,6 +66,23 @@ def names_for(name):
     return {clean(name), base, *PRODUCTS.get(base, ())}
 
 
+# The small RU Vosk model can hear «Discord» as an ordinary Russian word.
+# These are suggestions only, never aliases that may autostart an app.
+UNCERTAIN_DISCORD = frozenset({"де с карты", "ди с карты", "дисконт"})
+
+
+def app_candidates(name, engine):
+    keys = names_for(name)
+    uncertain = (
+        engine.origin == "voice"
+        and engine.direct_request
+        and clean(name) in UNCERTAIN_DISCORD
+    )
+    if uncertain:
+        keys.add("discord")
+    return keys, uncertain
+
+
 def app_paths():
     """Registered Win32 programs, default App Paths values only, no arguments."""
     if os.name != "nt":
@@ -143,8 +160,7 @@ class Catalog:
     def resolve(self, name):
         if self.items is None:
             self.refresh()
-        uncertain = name == "де с карты" and self.e.origin == "voice"
-        keys = names_for("discord" if uncertain else name)
+        keys, uncertain = app_candidates(name, self.e)
         exact, possible = [], []
         for item in self.items:
             label = clean(item.label)

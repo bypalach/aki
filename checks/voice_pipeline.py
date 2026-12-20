@@ -85,7 +85,6 @@ def check(models, phone=False):
                 if legacy
                 else voice.recognize(audio, "enroll" if text in ENROLLMENT else "once")
             )
-            print(person, result.get("text"), result.get("spk_frames"), flush=True)
             return audio, result
 
         upgrade = valid(models, "Диктор Vosk", full=True)
@@ -114,18 +113,14 @@ def check(models, phone=False):
         report = profile.probe(owner_wave, result)
         assert "Голос подтверждён" in report and "Имя услышано" in report
         assert not desktop.mock_calls
-        print("PASS non-executing check:", report, flush=True)
-        accepted = profile.authorize(
-            result, indicator=lambda s: print("owner score", s)
-        )
+        print("PASS non-executing check", flush=True)
+        accepted = profile.authorize(result)
         assert accepted == "открой ютуб"
         assert engine.run(accepted, "voice") == "OK"
         desktop.site.assert_called_once_with("https://www.youtube.com/")
         other_wave, other = say("Аки, открой ютуб", "baya")
         try:
-            profile.authorize(
-                other, manual=True, indicator=lambda s: print("other score", s)
-            )
+            profile.authorize(other, manual=True)
         except ValueError as exc:
             assert "Голос не подтверждён" in str(exc)
         else:

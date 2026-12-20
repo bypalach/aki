@@ -11,7 +11,7 @@ import time
 
 import psutil
 from . import control, windows
-from .catalog import NAMES, names_for
+from .catalog import NAMES, app_candidates
 from .core import Clarify, clean
 
 CTRL, ALT, SHIFT, WIN = 17, 18, 16, 91
@@ -243,7 +243,9 @@ def select(e, group, requested=""):
             w for w in candidates if w.exe == "explorer" and w.kind == "CabinetWClass"
         ]
     elif group == "switch":
-        names = names_for(requested)
+        # The exact process and title will be shown in the level-2 prompt.
+        # Ambiguous matches must not switch focus to an arbitrary window.
+        names, _ = app_candidates(requested, e)
         stems = {EXE.get(k, k) for k in names}
         candidates = [w for w in candidates if w.exe in stems]
     else:
