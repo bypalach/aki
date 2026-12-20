@@ -1,12 +1,13 @@
 """Offline public-channel contract tests through the complete AKI command router."""
 
-from dataclasses import dataclass, field
 import json
+from dataclasses import dataclass, field
 from unittest.mock import Mock, call
 
 import pytest
 
-from aki import channels, youtube as yt
+from aki import channels
+from aki import youtube as yt
 from aki.assistant import create
 from aki.core import Clarify
 from aki.storage import Store
@@ -232,3 +233,245 @@ def test_channel_only_then_context_and_stale_choices(router):
     e.reference.expires = 0
     assert "Нет активного" in e.run("выбери канал номер два")
     assert e.desktop.site.call_count == 2
+
+
+def test_empty_or_irrelevant_results_never_start_video(router):
+    e, pages = router
+    e.run("Открой канал @NASA")
+    e.desktop.site.reset_mock()
+    pages.rows = [
+        {"videoRenderer": {"owner": card(B, "Наука", "@fake")}},
+        card(A, "Музыка", "@songs"),
+    ]
+    answer = e.run("Зайди на канал Наука и включи последний ролик")
+    assert "Канал не найден" in answer and "шаге 1" in answer
+    assert "Уточните канал" in e.run("включи последний ролик")
+    pages.rows = []
+    assert "Канал не найден" in e.run("включи последний ролик с канала Новый")
+    e.desktop.site.assert_not_called()
+
+
+def test_close_but_inexact_name_is_not_a_decision(router):
+    e, pages = router
+    pages.rows = [card(A, "Космос", "@space")]
+    answer = e.run("Открой канал Космас")
+    assert "Какой канал" in answer and "@space" in answer
+    e.desktop.site.assert_not_called()
+
+
+def test_alias_precedes_search_explicit_handle_precedes_alias(router):
+    e, pages = router
+    e.db.set("sites", {"любимый": CHANNEL + A, "@nasa": CHANNEL + B})
+    assert "без выбора" in e.run("Открой канал любимый, но не включай видео")
+    assert not pages.seen
+    assert "NASA" in e.run("Открой канал @NASA")
+    assert e.desktop.site.call_args_list == [call(CHANNEL + A), call(CHANNEL + C)]
+
+
+def test_both_feed_root_formats_strict_entries():
+    assert channels.publications(feed(A), A) == channels.publications(
+        feed(A).replace(A.encode(), A[2:].encode(), 1), A
+    )
+    for malformed in (
+        feed(A).replace(A.encode(), A[2:].encode()),
+        feed(A).replace(A.encode(), B[2:].encode(), 1),
+        feed(A).replace(
+            b"<entry>", b"<entry><yt:channelId>" + A.encode() + b"</yt:channelId>", 1
+        ),
+        feed(A).replace(b"<entry>", b"<entry><yt:videoId>fakevideo01</yt:videoId>", 1),
+    ):
+        with pytest.raises(Clarify):
+            channels.publications(malformed, A)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        player(A, NEWER),
+        player(C, OLDER),
+        player(C, NEWER, "LOGIN_REQUIRED"),
+        player(C, NEWER, "UNPLAYABLE"),
+        b"<html>captcha</html>",
+        b"",
+    ],
+)
+def test_unknown_availability_does_not_fall_through_to_random_older_video(router, page):
+    e, pages = router
+    pages.overrides[NEWER] = page
+    assert "отменено" in e.run("Включи последний ролик с канала @NASA")
+    assert [p["v"] for path, p in pages.seen if path == "/watch"] == [NEWER]
+    e.desktop.site.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        player(C, NEWER, isUpcoming=True),
+        player(C, NEWER, isPrivate=True),
+        player(C, NEWER, "LIVE_STREAM_OFFLINE"),
+        player(C, NEWER, isLive=True),
+    ],
+)
+def test_confirmed_pending_or_unavailable_entry_is_skipped(router, page):
+    e, pages = router
+    pages.overrides[NEWER] = page
+    e.run("Включи последний ролик с канала @NASA")
+    e.desktop.site.assert_called_once_with(WATCH + OLDER)
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "https://youtube.com.example.org/@NASA",
+        "http://example.com/channel/" + A,
+        "https://youtube.com@host.example/@NASA",
+        "https://www.youtube.com/watch?v=" + NEWER,
+        "https://www.youtube.com/channel/" + A + "/../@NASA",
+        "https://youtu.be/" + NEWER,
+        "https://www.youtube.com/@NASA%2F..%2Fevil",
+        "@NASA?key=2",
+        "https://youtube.com:443/@NASA",
+    ],
+)
+def test_invalid_or_off_site_link_does_not_access_network(router, hostile):
+    e, pages = router
+    e.run("Открой канал " + hostile)
+    assert not pages.seen
+    e.desktop.site.assert_not_called()
+
+
+def test_header_conflicts_and_wrong_handle():
+    header = (
+        '<head><link rel="canonical" href="'
+        + CHANNEL
+        + A
+        + '"><meta property="og:title" content="Наука"></head>'
+    )
+    assert yt.from_page(header).key == A
+    bad = script(
+        {
+            "metadata": {
+                "channelMetadataRenderer": {
+                    "externalId": B,
+                    "vanityChannelUrl": yt.ORIGIN + "/@other",
+                }
+            }
+        }
+    ).decode()
+    for page in (header + bad, bad, "<title>Other site</title>"):
+        with pytest.raises(Clarify):
+            yt.from_page(page, "@NASA")
+
+
+def test_failure_to_validate_date_must_not_call_player(router):
+    e, pages = router
+    pages.overrides["feed"] = feed(C, [(OLDER, ROWS[0][1]), (NEWER, "unknown")])
+    assert "даты" in e.run("Включи последний ролик с канала @NASA")
+    e.desktop.site.assert_not_called()
+    assert not any(p == "/watch" for p, _ in pages.seen)
+
+
+def test_pending_selection_accepts_explicit_handle_and_keeps_requested_video(router):
+    e, pages = router
+    pages.rows = [card(A, "NASA", "@first"), card(C, "NASA", "@NASA")]
+    assert "Какой канал" in e.run("Включи последний ролик с канала NASA")
+    assert "Открыл ролик" in e.run("@NASA")
+    e.desktop.site.assert_called_once_with(WATCH + NEWER)
+    assert e.reference.channel == C
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        {},
+        {"thumbnail_url": "https://i.ytimg.com/vi/" + OLDER + "/hqdefault.jpg"},
+        {"provider_name": "Untrusted"},
+        {"author_url": CHANNEL + B},
+        {"type": "photo"},
+        {"author_url": "https://example.com/@NASA"},
+        {"thumbnail_url": "https://i.ytimg.com.evil.org/vi/" + NEWER + "/default.jpg"},
+    ],
+)
+def test_public_metadata_requires_the_same_provider_author_and_video(
+    monkeypatch, replacement
+):
+    item = {
+        "provider_name": "YouTube",
+        "type": "video",
+        "author_url": CHANNEL + A,
+        "thumbnail_url": "https://i.ytimg.com/vi/" + NEWER + "/hqdefault.jpg",
+        "html": "<script>unsafe()</script>",
+    }
+    item.update(replacement)
+
+    def read(path, params, **kwargs):
+        if path == "/watch":
+            return script(
+                {"playabilityStatus": {"status": "LOGIN_REQUIRED"}},
+                "ytInitialPlayerResponse",
+            )
+        assert path == "/oembed" and params["url"] == WATCH + NEWER
+        return json.dumps(item).encode()
+
+    monkeypatch.setattr(yt, "read", read)
+    if replacement:
+        with pytest.raises(Clarify):
+            yt.verify_video(A, NEWER)
+    else:
+        assert yt.verify_video(A, NEWER) == yt.PUBLIC_LINK
+
+
+def test_consent_and_external_redirects_are_never_followed(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def response(status, location=""):
+        result = MagicMock()
+        result.__enter__.return_value = result
+        result.status_code = status
+        result.headers = {"Location": location}
+        result.iter_content.return_value = [
+            b'<head><meta itemprop="identifier" content="' + A.encode() + b'"></head>'
+        ]
+        return result
+
+    get = Mock(
+        side_effect=[
+            response(302, "/@RealName?si=tracking"),
+            response(200),
+            response(302, "//evil.example"),
+            response(302, "https://accounts.google.com/login"),
+            response(403),
+        ]
+    )
+    monkeypatch.setattr(yt.requests, "get", get)
+    assert yt.direct("/user/OldName").key == A
+    assert get.call_args.args[0] == yt.ORIGIN + "/@RealName"
+    for path in ("/c/external", "/@Consent", "/@Blocked"):
+        with pytest.raises(Clarify):
+            yt.direct(path)
+    assert get.call_count == 5
+    for request in get.call_args_list:
+        assert request.args[0].startswith(yt.ORIGIN + "/")
+        assert request.kwargs["allow_redirects"] is False
+
+
+def test_network_outage_and_cancellation_do_not_reuse_previous_channel(
+    router, monkeypatch
+):
+    e, _ = router
+    e.run("Открой канал @NASA")
+
+    def offline(*args, **kwargs):
+        raise Clarify(yt.OFFLINE)
+
+    monkeypatch.setattr(yt, "read", offline)
+    assert "не ответил" in e.run("Зайди на канал Наука")
+    assert "Уточните" in e.run("Включи последний ролик")
+
+    def cancel(*args, **kwargs):
+        e.cancel.set()
+        return search_page([card(A, "Наука", "@science")])
+
+    monkeypatch.setattr(yt, "read", cancel)
+    assert "Отменено" in e.run("Открой канал Наука")
+    e.desktop.site.assert_called_once_with(CHANNEL + C)

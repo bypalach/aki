@@ -1,13 +1,13 @@
 """Read public YouTube pages as data. No API key, JavaScript execution or external hosts."""
 
-from dataclasses import dataclass
-from difflib import SequenceMatcher
-from functools import lru_cache
-from html.parser import HTMLParser
 import json
 import re
 import time
 import unicodedata
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from functools import lru_cache
+from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urlsplit
 
 import requests
@@ -29,7 +29,7 @@ BLOCKED = "YouTube не предоставил данные. Проверьте 
 NODATA = "YouTube не показал результаты поиска каналов. Попробуйте @handle или ссылку на канал."
 
 
-def read(path, params=None, *, limit=6_000_000):
+def read(path, params=None, *, limit=6_000_000, _redirects=2):
     """Only callers in this module build paths. Never follow redirects off YouTube."""
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("Некорректный адрес YouTube.")
@@ -43,6 +43,19 @@ def read(path, params=None, *, limit=6_000_000):
             allow_redirects=False,
             headers={"Accept-Language": "ru,en;q=0.7"},
         ) as response:
+            # Legacy /user/ and /c/ links can move to a canonical handle.
+            # Rebuild the URL from an allowlisted channel path; consent, login
+            # and unrelated websites are never followed.
+            if (
+                response.status_code in (301, 302, 303, 307, 308)
+                and _redirects
+                and path.startswith(("/user/", "/c/", "/@"))
+            ):
+                location = response.headers.get("Location", "")
+                if location.startswith("/") and not location.startswith("//"):
+                    location = ORIGIN + location
+                target = quote(address(location), safe="/@.-_")
+                return read(target, limit=limit, _redirects=_redirects - 1)
             if response.status_code == 404:
                 raise Clarify("На YouTube этот адрес не найден.")
             if response.status_code != 200:
@@ -213,7 +226,7 @@ class _Header(HTMLParser):
 
 def from_page(page, expected_handle=""):
     header = _Header()
-    header.feed(re.split(r"</head\s*>", page, maxsplit=1, flags=re.I)[0])
+    header.feed(re.split(r"</head\s*>", page, maxsplit=1, flags=re.IGNORECASE)[0])
     meta = _at(_json(page, "ytInitialData"), "metadata", "channelMetadataRenderer")
     ids = header.ids
     extra = _at(meta, "externalId")
@@ -234,7 +247,7 @@ def address(value):
     if value.startswith("@"):
         parts = [value]
     else:
-        if re.match(r"^(?:(?:www|m|music)\.)?youtube\.com/", value, re.I):
+        if re.match(r"^(?:(?:www|m|music)\.)?youtube\.com/", value, re.IGNORECASE):
             value = "https://" + value
         try:
             parsed = urlsplit(value)

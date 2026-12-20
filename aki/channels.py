@@ -1,8 +1,8 @@
 """Resolve a spoken YouTube request locally. Network data never becomes a command."""
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from xml.etree.ElementTree import ParseError
 
 from defusedxml import ElementTree
@@ -32,12 +32,19 @@ class Selection:
         """A bare number is a channel choice only while this question is current."""
         if m := ANSWERS.fullmatch(clean(text)):
             return "выбери канал номер " + m[1]
+        value = text.strip(" ,!?")
+        if explicit(value):
+            # The user may name the desired handle instead of its position.
+            if self.playback:
+                which = "предыдущий" if self.playback == "previous" else "последний"
+                return f"включи {which} ролик с канала {value}"
+            return "открой канал " + value
         return text
 
 
 def publications(data, channel, now=None):
     """Reject an incomplete or mixed feed, including unverifiable entries."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
         # Public YouTube feeds may omit UC at the root only. Entries carry
@@ -64,7 +71,7 @@ def publications(data, channel, now=None):
             date = datetime.fromisoformat(item.findtext(ATOM + "published") or "")
             if not date.tzinfo:
                 raise ValueError
-            videos[video] = date.astimezone(timezone.utc)
+            videos[video] = date.astimezone(UTC)
         live = [(date, key) for key, date in videos.items() if date <= now]
         if not live or len({d for d, _ in live}) != len(live):
             raise ValueError
@@ -82,7 +89,9 @@ def fetch(channel):
 
 def explicit(value):
     return value.startswith("@") or bool(
-        re.match(r"(?:\w+://|(?:[\w-]+\.)*youtube\.com/|youtu\.be/)", value, re.I)
+        re.match(
+            r"(?:\w+://|(?:[\w-]+\.)*youtube\.com/|youtu\.be/)", value, re.IGNORECASE
+        )
     )
 
 

@@ -4,7 +4,6 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
-from defusedxml import ElementTree
 
 from aki import channels, youtube
 from aki.core import Engine
@@ -16,66 +15,6 @@ CASES = (
     ("SmarterEveryDay", "@smartereveryday"),
     ("@NASA", "@NASA"),
 )
-
-
-def inspect_public_feed(key):
-    """Report only identity, date counts and playability status, never raw pages."""
-    try:
-        data = youtube.read("/feeds/videos.xml", {"channel_id": key}, limit=1_000_000)
-        root = ElementTree.fromstring(data, forbid_dtd=True)
-        entries = root.findall(channels.ATOM + "entry")
-        ids = {item.findtext(channels.YT_NS + "channelId") for item in entries}
-        dates = [item.findtext(channels.ATOM + "published") for item in entries]
-        root_id = root.findtext(channels.YT_NS + "channelId")
-
-        def kind(value):
-            return (
-                "full"
-                if value == key
-                else "suffix"
-                if value == key[2:]
-                else "other"
-                if value
-                else "missing"
-            )
-
-        print(
-            "Feed",
-            key,
-            "root",
-            kind(root_id),
-            "entries",
-            len(entries),
-            "owners",
-            sorted(kind(i) for i in ids),
-            "distinct dates",
-            len(set(dates)),
-            "missing dates",
-            dates.count(None),
-            flush=True,
-        )
-        if entries:
-            import re
-
-            vid = entries[0].findtext(channels.YT_NS + "videoId")
-            if re.fullmatch(youtube.VIDEO, vid or ""):
-                page = youtube.read("/watch", {"v": vid}).decode("utf-8", "replace")
-                player = youtube._json(page, "ytInitialPlayerResponse")
-                print(
-                    "Player",
-                    key,
-                    "status",
-                    youtube.caption(
-                        str(youtube._at(player, "playabilityStatus", "status"))
-                    ),
-                    "owner",
-                    kind(youtube._at(player, "videoDetails", "channelId")),
-                    "id matches",
-                    youtube._at(player, "videoDetails", "videoId") == vid,
-                    flush=True,
-                )
-    except Exception as exc:
-        print("Feed diagnostic unavailable", type(exc).__name__, flush=True)
 
 
 def probe():
@@ -102,8 +41,11 @@ def probe():
                     expected_url = youtube.ORIGIN + "/watch?v=" + e.reference.video
                     if e.desktop.site.call_args.args != (expected_url,):
                         raise RuntimeError("Unexpected browser destination")
-                if not e.reference.video:
-                    inspect_public_feed(e.reference.channel)
+                    canonical = youtube.direct(youtube.address(expected))
+                    if canonical.key != e.reference.channel:
+                        raise RuntimeError(
+                            "The selected channel differs from the requested handle"
+                        )
             elif e.reference.selection:
                 state, answer = "choice required", ""
             else:
