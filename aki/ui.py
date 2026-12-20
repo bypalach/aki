@@ -745,6 +745,8 @@ class Window(QMainWindow):
         )
 
     def clear_context(self):
+        self.engine.dialogue.refs.clear()
+        self.engine.catalog.pending = None
         try:
             self.engine.chat.clear()
         except OSError:
@@ -1102,6 +1104,11 @@ class Window(QMainWindow):
 
     def commands_page(self):
         l = self.pages[2]
+        self.command_filter = QLineEdit()
+        self.command_filter.setPlaceholderText("Поиск по командам • вкладка, монитор, звук…")
+        self.command_filter.setClearButtonEnabled(True)
+        self.command_filter.textChanged.connect(self.filter_commands)
+        l.addWidget(self.command_filter)
         self.commands = QListWidget()
         self.commands.setMinimumHeight(200)
         l.addWidget(label("Двойной щелчок переносит пример в поле ввода.", "muted"))
@@ -1136,6 +1143,13 @@ class Window(QMainWindow):
                 button("Настроить почту", lambda: configure(self)),
             )
         )
+
+    def filter_commands(self, text):
+        tokens = clean(text).split()
+        for index in range(self.commands.count()):
+            item = self.commands.item(index)
+            example = clean(item.text())
+            item.setHidden(not all(token in example for token in tokens))
 
     def found(self, data):
         self.installed.clear()
@@ -1297,6 +1311,7 @@ class Window(QMainWindow):
         self.mode.setCurrentText(self.db.get("mode", MODES[1]))
         self.commands.clear()
         self.commands.addItems([s.example for s in self.engine.skills.values()])
+        self.filter_commands(self.command_filter.text())
         self.events.clear()
         self.events.addItems(
             [f"{t}   {body}" for _, body, _, t in self.db.rows("event")]

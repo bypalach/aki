@@ -25,6 +25,8 @@ def target_window(match=""):
     g.EnumWindows(collect, None)
     if not candidates:
         raise ValueError("Подходящее окно не найдено.")
+    if match and len(candidates) != 1:
+        raise ValueError("Окон с таким названием несколько. Уточните заголовок.")
     return candidates[0]
 
 

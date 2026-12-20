@@ -121,6 +121,14 @@ def audio_info(key):
 
 
 def install(e):
+    # Provide an explicit hardware-key fallback for players without WinRT.
+    e.register(
+        "media_key",
+        r"нажми медиаклавишу (следующий|предыдущий) трек",
+        lambda m: e.desktop.keys(176 if m[1] == "следующий" else 177),
+        "Нажми медиаклавишу следующий трек",
+        2,
+    )
     for action, phrase in COMMANDS.items():
         e.register(
             "player_" + action,

@@ -227,6 +227,7 @@ def install(e, d=None):
         if (
             isinstance(d, Desktop)
             and e.catalog
+            and e.direct_request
             and e.origin in ("local", "voice")
             and name not in APPS
             and name != "браузер"

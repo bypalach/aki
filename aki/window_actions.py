@@ -327,6 +327,13 @@ def register(e, group, key, spec):
     example = phrases.split("|")[0]
     if group == "browser":
         action = r"(?:(?:в|во) ([\w .-]{1,36}?) |(там) )" + action
+        if key in {"new_tab", "history", "downloads", "private", "new_window"}:
+            alternatives = [
+                name.replace("открой ", "открой там ", 1)
+                for name in phrases.split("|")
+                if name.startswith("открой ")
+            ]
+            action += "|" + variants("|".join(alternatives))
         example = "В Chrome " + example
     elif group == "explorer":
         action = "в проводнике " + action
@@ -336,6 +343,8 @@ def register(e, group, key, spec):
 
     def prepare(m):
         requested = next((v for v in m.groups() if v), "")
+        if group == "browser" and not requested:
+            requested = "там"
         target = None if group == "global" else select(e, group, requested)
         label = m[0] + (f"\n{target.exe} • {target.title[:140]}" if target else "")
         return label, target
@@ -345,7 +354,7 @@ def register(e, group, key, spec):
         action,
         lambda target: deliver(e, group, key, keys, target),
         example.capitalize() if group != "browser" else example,
-        2,
+        3 if key in {"capture_window", "screen_region", "history_clip"} else 2,
         prepare=prepare,
     )
 

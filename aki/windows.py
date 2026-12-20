@@ -231,14 +231,9 @@ class Desktop:
 
     def keys(self, *keys):
         windows()
-        import win32api
+        from .keyboard import chord
 
-        try:
-            for k in keys:
-                win32api.keybd_event(k, 0, 0, 0)
-        finally:
-            for k in reversed(keys):
-                win32api.keybd_event(k, 0, 2, 0)
+        chord(keys, ctypes.windll.user32)
         return "Готово."
 
     def window(self, action):

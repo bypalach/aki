@@ -89,3 +89,20 @@ def test_confirmation_focus_and_monitor(engine, monkeypatch):
     )
     assert "Второй" in engine.run("Перенеси окно на другой монитор")
     engine.desktop.keys.assert_not_called()
+
+
+def test_unsupported_browser_and_anchored_reference(engine, monkeypatch):
+    assert "секреты" in engine.run("в хроме открой секретную панель")
+    assert "не поддерживается" in engine.run("в хроме открой левую панель")
+    assert "Уточните" in engine.run("открой там историю")
+    engine.run("в хроме открой новую вкладку")
+    engine.run("а теперь открой там историю")
+    engine.desktop.keys.assert_called_with(17, 72)
+    engine.desktop.keys.reset_mock()
+    monkeypatch.setattr(
+        wa,
+        "visible",
+        lambda: [wa.Target(1, 123, "Другая вкладка", "chrome", "Chrome_WidgetWin_1")],
+    )
+    assert "не найдено" in engine.run("там открой историю")
+    engine.desktop.keys.assert_not_called()

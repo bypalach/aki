@@ -80,6 +80,7 @@ class Engine:
         self.sleeping = False
         self.dialogue = Dialogue()
         self.origin = "local"
+        self.direct_request = False
         self.last_ok = False
         self.catalog = None
         self.chat = Conversation(db)
@@ -147,6 +148,8 @@ class Engine:
 
     def sleep(self, value):
         self.sleeping = value
+        if value:
+            self.dialogue.refs.clear()
         return "Спящий режим." if value else "Слушаю."
 
     def register(
@@ -203,6 +206,15 @@ class Engine:
         if source == "model":
             return [text]
         text = spoken_request(activate(text, True))
+        if source == "voice":
+            # Vosk sometimes joins «открой-ка» and «мне». Only disambiguate
+            # navigation to an explicit site followed by a channel request.
+            text = re.sub(
+                r"^открыл ко мне (?=(?:яндекс|ютуб) зайти на канал )",
+                "открой ",
+                text,
+                flags=re.I,
+            )
         parts = []
         start = 0
         for boundary in BOUNDARY.finditer(text):
@@ -286,15 +298,6 @@ class Engine:
         s = activate(s, True)
         if self.sleeping and clean(s) not in ("проснись", "пробудись"):
             return ""
-        if source in ("voice", "local"):
-            s = spoken_request(s)
-            if source == "voice":
-                s = re.sub(
-                    r"^открыл ко мне яндекс(?= зайти на канал )",
-                    "открой яндекс",
-                    s,
-                    flags=re.I,
-                )
         parts = self.split_sequence(s, source)
         if len(parts) > 10:
             return "Слишком много действий."
@@ -326,11 +329,17 @@ class Engine:
         sk, m = self.match(s)
         name = sk.name if sk else "unknown"
         self.origin = source
+        self.direct_request = depth == 0
         if self.catalog and name != "apps_choose":
             self.catalog.pending = None
         status = "отказ"
         try:
             if not sk:
+                if re.match(
+                    r"^в (?:chrome|хроме|edge|firefox|проводнике|spotify|vlc|браузере) (?:открой|включи|закрой|запусти|нажми|сделай|переключи|покажи) ",
+                    clean(spoken_request(s)),
+                ):
+                    return "Это действие в программе не поддерживается. Проверьте раздел «Голосовые команды»."
                 if re.match(
                     r"^(?:но )?не (?:откр|включ|закр|выключ|запус|став|удал|переключ|перезагру|нажим|переход)",
                     clean(spoken_request(s)),

@@ -96,3 +96,15 @@ def test_index_keeps_collisions(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(catalog, "app_paths", lambda: [("новости", "other.exe")])
     assert len(windows.scan()) == 3
+
+
+def test_uncertain_asr_does_not_autostart(engine):
+    assert "Уточните" in engine.run("Аки, открой де с карты", "voice")
+    engine.catalog.launch.assert_not_called()
+    assert "открыто" in engine.run("Выбери первый", "voice")
+
+
+def test_scenario_still_requires_explicit_program_permission(engine, monkeypatch):
+    monkeypatch.setattr(windows, "windows", lambda: None)
+    assert "Не удалось" in engine.single("запусти стим", "local", 1)
+    engine.catalog.launch.assert_not_called()
