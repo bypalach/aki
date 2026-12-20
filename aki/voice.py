@@ -12,6 +12,7 @@ from .profile import Profile, WESPEAKER_DIM, broadband_noise
 
 def output_driver():
     import sounddevice
+
     return sounddevice
 
 
@@ -324,8 +325,9 @@ class Recognizer:
 
 
 class Voice:
-    def __init__(self, db, notify, meter, heard):
+    def __init__(self, db, notify, meter, heard, *, output_meter=None):
         self.db, self.notify, self.meter, self.heard = db, notify, meter, heard
+        self.output_meter = output_meter
         self.root = model_root(db)
         self.rec = Recognizer(self.root)
         self.profile = Profile(db)
@@ -528,8 +530,8 @@ class Voice:
                 if ticket != self.epoch:
                     return
                 self.playing.set()
-                self.notify("speech", "Ответ")
                 try:
+                    self.notify("speech", "Синтез")
                     if self.db.get("speaker", "baya") == "Windows":
                         try:
                             if self.windows(text, ticket):
@@ -544,6 +546,7 @@ class Voice:
                     sd = output_driver()
 
                     output, output_rate = selected_device(self.db, sd, "output")
+                    started = False
                     for phrase in re.findall(r".{1,180}(?:\s+|$)", text[:2000], re.S):
                         if ticket != self.epoch:
                             break
@@ -568,17 +571,34 @@ class Voice:
                             stream = sd.OutputStream(channels=2, **options)
                             x = np.repeat(x[:, None], 2, axis=1)
                         with stream as out:
+                            if ticket != self.epoch:
+                                return
+                            if not started:
+                                self.notify("speech", "Ответ")
+                                started = True
+                            # PortAudio queues samples. Align the visible envelope
+                            # with the DAC, without making the audio thread sleep.
+                            latency = getattr(out, "latency", 0)
+                            latency = (
+                                min(0.35, latency)
+                                if isinstance(latency, (float, int))
+                                else 0
+                            )
                             for i in range(0, len(x), 768):
                                 if ticket != self.epoch:
                                     return
-                                self.meter(
-                                    spectrum(
-                                        x[i : i + 768]
-                                        if x.ndim == 1
-                                        else x[i : i + 768, 0]
-                                    )
+                                block = x[i : i + 768]
+                                out.write(block)
+                                bars = spectrum(
+                                    block if block.ndim == 1 else block[:, 0]
                                 )
-                                out.write(x[i : i + 768])
+                                if self.output_meter is None:
+                                    self.meter(bars)
+                                else:
+                                    due = time.monotonic() + max(
+                                        0, latency - len(block) / output_rate
+                                    )
+                                    self.output_meter(ticket, due, bars)
                         time.sleep(self.db.get("pause", 150) / 1000)
                 except Exception as e:
                     self.notify("error", f"Синтез • {e}")
@@ -605,6 +625,7 @@ class Voice:
             else:
                 return False
             voice.Speak(text[:2000], 1 | 16)
+            self.notify("speech", "Ответ")
             while not voice.WaitUntilDone(50):
                 if ticket != self.epoch:
                     voice.Speak("", 3)

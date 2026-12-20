@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QCheckBox,
     QComboBox,
     QSpinBox,
@@ -31,7 +30,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QFrame,
 )
-from .art import Core, Floating, icon
+from .art import Core, Floating, MicLight, VoiceBars, icon, state_caption
+from .motion import CommandLine, MotionButton, MotionLabel, PageStack, RailLight
 from .core import clean, activate
 from .storage import Store, SECRET
 from .basic import safe_url, number
@@ -91,7 +91,7 @@ def label(text="", name="", wrap=False):
 
 
 def button(text, fn, name="", glyph=None):
-    w = QPushButton(text)
+    w = MotionButton(text)
     w.setObjectName(name)
     w.clicked.connect(lambda checked=False: fn())
     if glyph is not None:
@@ -130,6 +130,7 @@ class Bridge(QObject):
     post = Signal(object)
     event = Signal(str, object)
     levels = Signal(list)
+    output = Signal(int, float, list)
     prepare_capture = Signal(object)
     restore_capture = Signal()
 
@@ -157,12 +158,17 @@ class Window(QMainWindow):
         self.hidden_for_capture = []
         self.bus.event.connect(self.event_received)
         self.bus.levels.connect(self.levels)
+        self.bus.output.connect(self.playback_levels)
         from .assistant import create
 
         self.engine = create(self.db, self.confirm)
         self.scenarios = self.engine.scenarios
         self.voice = Voice(
-            self.db, self.bus.event.emit, self.bus.levels.emit, self.heard
+            self.db,
+            self.bus.event.emit,
+            self.bus.levels.emit,
+            self.heard,
+            output_meter=self.bus.output.emit,
         )
         self.profile = self.voice.profile
         self.engine.register(
@@ -356,10 +362,11 @@ class Window(QMainWindow):
         logo.layout().setSpacing(7)
         left.addWidget(logo)
         left.addSpacing(31)
-        scroll = QScrollArea()
+        scroll = self.navigation = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         navbox = QWidget()
+        self.rail_light = RailLight(navbox)
         nav = column(navbox)
         nav.setSpacing(5)
         for i, name in enumerate(PAGES):
@@ -381,10 +388,6 @@ class Window(QMainWindow):
             b.dot = QFrame(b)
             b.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
             b.dot.setGeometry(11, 14, 7, 7)
-            b.stripe = QFrame(b)
-            b.stripe.setAttribute(Qt.WA_TransparentForMouseEvents)
-            b.stripe.setGeometry(0, 4, 3, 27)
-            b.stripe.setStyleSheet("background:#ec95b4;border-radius:1px")
             self.nav.append(b)
             nav.addWidget(b)
         nav.addStretch()
@@ -403,7 +406,8 @@ class Window(QMainWindow):
         layout.addWidget(rail)
         box = QWidget()
         right = self.layout_right = column(box, 28)
-        self.heading = label("", "title")
+        self.heading = MotionLabel("", "title")
+        self.bars = VoiceBars(self.floating.envelope)
         self.mic_status = label("●  Микрофон выключен", "muted")
         self.clock = label(datetime.now().strftime("%H:%M"), "muted")
         self.clock.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -413,6 +417,7 @@ class Window(QMainWindow):
         right.addWidget(
             row(
                 self.heading,
+                self.bars,
                 None,
                 self.mic_status,
                 widget_button,
@@ -423,7 +428,7 @@ class Window(QMainWindow):
         self.notice = label("", "muted", True)
         self.notice.hide()
         right.addWidget(self.notice)
-        self.stack = QStackedWidget()
+        self.stack = PageStack()
         right.addWidget(self.stack, 1)
         layout.addWidget(box, 1)
         for i in range(len(PAGES)):
@@ -439,10 +444,11 @@ class Window(QMainWindow):
                 self.stack.addWidget(area)
         home = self.pages[0]
         home.setContentsMargins(0, 0, 0, 5)
-        self.core = Core()
-        self.state_text = label("Ожидание", "state")
+        self.core = Core(envelope=self.floating.envelope)
+        self.state_text = MotionLabel("Ожидание", "state")
         self.mic_caption = label("Микрофон выключен")
-        self.mic_pill = row(label("●", "micDot"), self.mic_caption)
+        self.mic_light = MicLight(self.core)
+        self.mic_pill = row(self.mic_light, self.mic_caption)
         self.mic_pill.setObjectName("micPill")
         self.mic_pill.setProperty("active", False)
         self.mic_pill.layout().setContentsMargins(13, 2, 13, 2)
@@ -488,7 +494,7 @@ class Window(QMainWindow):
             author = "Вы" if item["role"] == "user" else "AKI"
             self.dialog.insertPlainText(author + "   •   " + item["content"] + "\n")
 
-        self.entry = QLineEdit()
+        self.entry = CommandLine()
         self.entry.setObjectName("command")
         self.entry.setPlaceholderText("Напишите команду или задайте вопрос…")
         self.entry.returnPressed.connect(self.send)
@@ -573,7 +579,6 @@ class Window(QMainWindow):
                 "border-radius:2px;background:"
                 + ("#e396b2" if b.isChecked() else "#71677e")
             )
-            b.stripe.setVisible(b.isChecked())
             b.setIcon(
                 icon(i, "#e898b7" if b.isChecked() else "#b7aec2")
                 if compact
@@ -581,7 +586,10 @@ class Window(QMainWindow):
             )
 
     def navigate(self, i):
-        self.stack.setCurrentIndex(i)
+        self.stack.switch(i)
+        self.rail_light.select(self.nav[i])
+        self.navigation.ensureWidgetVisible(self.nav[i], 0, 5)
+        self.bars.setVisible(i != 0 and self.core.state == "Ответ")
         self.heading.setText(PAGES[i])
         for j, b in enumerate(self.nav):
             b.setChecked(i == j)
@@ -766,14 +774,23 @@ class Window(QMainWindow):
                 s = "Сон"
             elif self.microphone != "off":
                 s = "Слушаю"
+        if s == self.core.state:
+            return
+        self.core.envelope.reset()
         self.core.state = self.floating.state = s
-        self.state_text.setText(s)
-        self.core.update()
+        self.state_text.setText(state_caption(s))
+        self.bars.setVisible(self.stack.currentIndex() != 0 and s == "Ответ")
         self.frame_rate()
 
     @Slot(list)
     def levels(self, v):
-        self.core.values = self.floating.values = v
+        if self.core.anim and self.core.state == "Слушаю":
+            self.core.envelope.feed(time.monotonic(), v)
+
+    @Slot(int, float, list)
+    def playback_levels(self, ticket, due, bars):
+        if self.core.anim and self.core.state == "Ответ" and ticket == self.voice.epoch:
+            self.core.envelope.feed(due, bars)
 
     @Slot(str, object)
     def event_received(self, key, value):
@@ -829,6 +846,8 @@ class Window(QMainWindow):
             )
             self.mic_status.setStyleSheet("color:#b4a8bd" if off else "color:#eb96b2")
             self.mic_caption.setText(self.mic_status.text().lstrip("● "))
+            self.mic_light.active = not off
+            self.mic_light.update()
             self.mic_pill.setProperty("active", not off)
             for view in (self.mic_pill, *self.mic_pill.findChildren(QLabel)):
                 view.style().unpolish(view)
@@ -838,9 +857,12 @@ class Window(QMainWindow):
                 self.tray.setToolTip("AKI • " + self.mic_status.text())
                 self.tray.setIcon(self.windowIcon() if off else icon(6, "#eb96b2", 48))
             if off:
-                self.levels([0] * 32)
                 self.input_meter.setValue(0)
-            if not self.busy and not self.input_issue:
+            if (
+                not self.busy
+                and not self.input_issue
+                and self.core.state not in ("Синтез", "Ответ")
+            ):
                 self.set_state("Ожидание")
         elif key == "probe":
             self.probe_pending = False
@@ -855,10 +877,12 @@ class Window(QMainWindow):
                 else f"Принято образцов • {value} из 3. Следующая фраза — "
                 + self.enrollment_hint(value)
             )
-        elif key in ("speech", "state"):
+        elif key == "speech":
+            # A stopped voice can finish after a new command has begun.
+            if value != "Ожидание" or self.core.state in ("Синтез", "Ответ"):
+                self.set_state(value)
+        elif key == "state":
             self.set_state(value)
-            if value == "Ожидание":
-                self.levels([0] * 32)
 
     def heard(self, mode, x, result):
         ticket = self.voice.cancel
@@ -1457,7 +1481,9 @@ class Window(QMainWindow):
         self.mode = self.pref(
             11, "Производительность", "mode", MODES[1], MODES, self.animations
         )
-        self.pref(11, "Анимация", "anim", True, after=self.animations)
+        self.pref(11, "Анимация", "anim", True, after=self.animations).setToolTip(
+            "Плавная смена страниц, подсветка кнопок и волна в такт речи"
+        )
         self.pref(
             11, "Непрозрачность виджета, %", "opacity", 90, (20, 100), self.animations
         )
@@ -1685,17 +1711,21 @@ class Window(QMainWindow):
         self.event_received("mic", "off")
 
     def frame_rate(self):
-        eco = self.db.get("mode") == MODES[0] or self.last_game
-        for c in (self.core, self.floating):
+        mode = self.db.get("mode", MODES[1])
+        eco = mode == MODES[0] or self.last_game
+        for c in (self.core, self.floating, self.bars):
             if c.anim:
+                state = self.core.state
                 interval = (
                     180
-                    if c.state == "Сон"
+                    if state == "Сон"
                     else 100
                     if eco
-                    else 66
-                    if c.state == "Ожидание"
-                    else 33
+                    else 40
+                    if state == "Ожидание"
+                    else 16
+                    if mode == MODES[2]
+                    else 25
                 )
                 c.timer.setInterval(interval)
                 if c.isVisible():
@@ -1704,9 +1734,23 @@ class Window(QMainWindow):
                 c.timer.stop()
             c.update()
 
+    def finish_transitions(self):
+        self.stack.finish()
+        self.rail_light.finish()
+        self.heading.reveal.stop()
+        self.state_text.reveal.stop()
+        self.entry.focus.stop()
+
     def animations(self):
-        for c in (self.core, self.floating):
-            c.anim = self.db.get("anim", True)
+        active = self.db.get("anim", True)
+        transitions = active and self.db.get("mode") != MODES[0] and not self.last_game
+        self.setProperty("transitions", transitions)
+        if not transitions:
+            self.finish_transitions()
+        if not active:
+            self.core.envelope.reset()
+        for c in (self.core, self.floating, self.bars):
+            c.anim = active
         self.frame_rate()
         self.floating.setWindowOpacity(self.db.get("opacity", 90) / 100)
 

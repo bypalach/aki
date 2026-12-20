@@ -96,6 +96,7 @@ def smoke(app, output, models=None):
             if i != 7:
                 w.navigate(i)
         w.navigate(0)
+        w.finish_transitions()
         w.core.t0 -= 5
         app.processEvents()
         if not w.grab().save(str(output.with_suffix(".png"))):

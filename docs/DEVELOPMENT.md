@@ -15,7 +15,7 @@
 | productivity.py, planning.py | Задачи, напоминания, разбор времени словами, календарь и вычисления |
 | web.py, hardware.py, windows_info.py | Запросы к указанным сервисам, диагностика и сведения об оборудовании |
 | scenarios.py, hotkeys.py | Редактор, проверка JSON, исполнение и RegisterHotKey |
-| ui.py, art.py, onboarding.py | Qt Widgets, рисование, анимация, мастер, трей и окно поверх остальных |
+| ui.py, art.py, motion.py, onboarding.py | Qt Widgets, рисование, анимация, мастер, трей и окно поверх остальных |
 | mobile.py, phone.html | FastAPI, Uvicorn, TLS, сопряжение, мобильная страница без CDN |
 | updates.py | GitHub Releases, проверка целостности, ручной выбор версии |
 | installer/, .github/workflows/ | Иконка, PyInstaller, Inno Setup, ручной CI |
