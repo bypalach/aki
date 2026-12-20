@@ -222,7 +222,7 @@ class Desktop:
 
     def media(self, action):
         windows()
-        keys = {"toggle": 179, "next": 176, "previous": 177}
+        keys = {"toggle": 179}
         if action in keys:
             return self.keys(keys[action])
         from .media import session_command

@@ -123,6 +123,7 @@ class Catalog:
         self.e = engine
         self.lock = Lock()
         self.items = None
+        self.updated = lambda data: None
         self.pending = None
 
     def refresh(self):
@@ -136,6 +137,7 @@ class Catalog:
 
     def reload(self, m):
         indexed = self.refresh()
+        self.updated(indexed)
         return f"Список программ обновлён. Найдено {len(indexed)}."
 
     def resolve(self, name):

@@ -161,6 +161,7 @@ class Window(QMainWindow):
         from .assistant import create
 
         self.engine = create(self.db, self.confirm)
+        self.engine.catalog.updated = lambda data: self.bus.event.emit("catalog", data)
         self.scenarios = self.engine.scenarios
         self.voice = Voice(
             self.db,
@@ -797,6 +798,8 @@ class Window(QMainWindow):
             if value.startswith("Микрофон"):
                 self.input_info.setText(value)
             self.error(value)
+        elif key == "catalog":
+            self.found(value)
         elif key == "input_level":
             self.input_meter.setValue(value)
         elif key == "input_check":
