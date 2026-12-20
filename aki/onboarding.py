@@ -9,7 +9,7 @@ STEPS = [
     (
         0,
         "Добро пожаловать, Палач",
-        "Голосовые функции включаются вручную. Без моделей можно сразу вводить команды с клавиатуры.",
+        "Вводите команды с клавиатуры. Микрофон включается вручную. Озвучку можно отключить в разделе «Голос».",
     ),
     (
         7,
@@ -24,7 +24,7 @@ STEPS = [
     (
         6,
         "Голос ответа",
-        "Выберите голос ниже. Для Windows нужен установленный русский голос, для Silero — отдельная загрузка.",
+        "В сборке Windows уже есть русский голос Baya. Выберите «Послушать». Для озвучки не нужны микрофон и диалоговая модель.",
     ),
     (
         9,
@@ -108,7 +108,7 @@ def startup(w):
         w.stack.setCurrentIndex(0)
         if not w.db.get("onboarded"):
             w.wizard(0)
-        if w.db.get("speak", False) and w.voice.can_speak():
+        if w.voice.speech_enabled() and w.voice.can_speak():
             w.voice.speak(w.greeting())
         if w.db.get("listen_start", False) and not w.db.get("hard_mute", False):
             w.toggle_mic("continuous")

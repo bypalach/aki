@@ -28,8 +28,9 @@ $env:QT_QPA_PLATFORM = "offscreen"
 Invoke-Checked $Py @("-m","pytest","-q")
 Invoke-Checked $Py @("installer/icon.py")
 Invoke-Checked $Py @("installer/freeze.py")
+Invoke-Checked $Py @("-m","installer.bundle_voice")
 $Report = Join-Path $Root "dist\diagnostics.txt"
-$Run = Start-Process -FilePath "$Root\dist\AKI\AKI.exe" -ArgumentList "--self-test `"$Report`" --check-panel" -PassThru
+$Run = Start-Process -FilePath "$Root\dist\AKI\AKI.exe" -ArgumentList "--self-test `"$Report`" --check-panel --check-builtin" -PassThru
 if (-not $Run.WaitForExit(180000)) { $Run.Kill(); throw "Self-test timed out" }
 if ($Run.ExitCode -ne 0 -or (Get-Content -LiteralPath $Report -Tail 1) -ne 'PASS') { throw "EXE self-test failed. See $Report" }
 if ($NoInstaller) { return }
@@ -49,5 +50,5 @@ if (-not $ISCC) { throw 'Specify -ISCC path to Inno Setup 7 or use -UsePortableI
 Invoke-Checked $ISCC @("installer\installer.iss")
 $Hash = Get-FileHash -Algorithm SHA256 -LiteralPath "dist\AKI-Setup.exe"
 "$($Hash.Hash.ToLower())  AKI-Setup.exe" | Set-Content -Encoding ascii dist\AKI-Setup.exe.sha256
-Invoke-Checked $Py @("installer/package.py")
+Invoke-Checked $Py @("-m","installer.package")
 Write-Host "Ready in $Root\dist"

@@ -97,3 +97,99 @@ def test_vosk_decoder_must_accept_audio(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Vosk"):
         check_ru(tmp_path)
     decoder.AcceptWaveform.assert_called_once()
+
+
+@pytest.fixture
+def builtin(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    path = tmp_path / "offline/v4_ru.pt"
+    path.parent.mkdir()
+    data = b"test bytes"
+    path.write_bytes(data)
+    monkeypatch.setitem(
+        CAT,
+        "Silero TTS",
+        replace(
+            CAT["Silero TTS"], size=len(data), sha=hashlib.sha256(data).hexdigest()
+        ),
+    )
+    monkeypatch.setattr("aki.voice.package_path", lambda _: path)
+    return path
+
+
+def test_clean_reply_uses_baya_without_mic_or_llm(qtbot, tmp_path, builtin):
+    db = Store(tmp_path / "clean")
+    w = Window(db, boot=False)
+    qtbot.addWidget(w)
+    w.voice.speak = Mock()
+    w.voice.start = Mock()
+    w.engine.ai = Mock(side_effect=AssertionError("LLM not needed"))
+    assert w.speak_option.isChecked() and w.voice.has_builtin(full=True)
+    w.submit("Привет")
+    qtbot.waitUntil(lambda: not w.busy)
+    w.voice.speak.assert_called_once_with(w.reply.text())
+    w.voice.start.assert_not_called()
+    w.engine.ai.assert_not_called()
+    w.speak_option.click()
+    w.submit("Посчитай 6 * 7")
+    qtbot.waitUntil(lambda: not w.busy)
+    assert not db.get("speak") and w.reply.text() == "42"
+    assert w.voice.speak.call_count == 1
+    from aki.voice import Voice
+
+    assert not Voice(db, None, None, None).speech_enabled()
+    w.close()
+    db.close()
+
+
+def test_missing_russian_sapi_uses_baya(builtin, tmp_path, monkeypatch):
+    import sys, threading
+    from unittest.mock import MagicMock
+    import numpy as np
+    from aki.voice import Voice
+
+    db = Store(tmp_path)
+    db.set("speaker", "Windows")
+    done = threading.Event()
+    events = []
+
+    def notice(key, value):
+        events.append((key, value))
+        if value == "Ожидание":
+            done.set()
+
+    v = Voice(db, notice, lambda *_: None, None)
+    sd = MagicMock()
+    sd.query_devices.return_value = {"default_samplerate": 48000}
+    sd.OutputStream.side_effect = [OSError("stereo only"), MagicMock()]
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    monkeypatch.setitem(sys.modules, "pythoncom", MagicMock())
+    sapi = MagicMock()
+    sapi.client.Dispatch.return_value.GetVoices.return_value = [
+        Mock(GetAttribute=lambda _: "409")
+    ]
+    monkeypatch.setitem(sys.modules, "win32com", sapi)
+    monkeypatch.setitem(sys.modules, "win32com.client", sapi.client)
+    v.synth = Mock()
+    v.synth.apply_tts.return_value.numpy.return_value = np.ones(2048, dtype="f")
+    v.speak("Добрый вечер")
+    assert done.wait(5)
+    sapi.client.Dispatch.return_value.Speak.assert_not_called()
+    assert v.synth.apply_tts.call_args.kwargs["speaker"] == "baya"
+    assert sd.OutputStream.call_args.kwargs["channels"] == 2
+    assert not any(k == "error" for k, _ in events)
+    db.close()
+
+
+def test_only_exact_pinned_voice_can_enter_portable(tmp_path, builtin):
+    from installer.package import archive
+
+    name = "offline/v4_ru.pt"
+    path = tmp_path / "output.zip"
+    with pytest.raises(ValueError):
+        archive(path, [(builtin, name)])
+    archive(path, [(builtin, name)], portable=True)
+    builtin.write_bytes(b"fake bytes")
+    with pytest.raises(ValueError):
+        archive(path, [(builtin, name)], portable=True)

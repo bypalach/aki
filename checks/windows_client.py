@@ -99,6 +99,7 @@ def run(options):
                 "--check-dir",
                 folder,
                 "--check-panel",
+                "--check-builtin",
                 "--check-document",
                 guide,
             ],
@@ -109,7 +110,7 @@ def run(options):
         )
         if report.read_text("utf-8").splitlines()[-1:] != ["PASS"]:
             raise RuntimeError("Portable self-test failed.")
-        print("PASS portable without models / HTTPS / PDF", flush=True)
+        print("PASS portable / bundled voice only / HTTPS / PDF", flush=True)
         desktop(exe)
         if options.giga:
             check_interruption(folder, archive)

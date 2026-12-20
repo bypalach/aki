@@ -99,6 +99,13 @@ def smoke(app, output, models=None):
         app.processEvents()
         if not w.grab().save(str(output.with_suffix(".png"))):
             raise RuntimeError("capture failed")
+        if "--check-builtin" in sys.argv:
+            from checks.builtin_voice import verify as verify_voice
+            samples = verify_voice(app, w)
+            log(f"OK offline default Russian voice / Baya / {samples} frames at 48 kHz / virtual output / no LLM")
+            w.clear_chat()
+        # Diagnostics must never play through the user's real speakers.
+        db.set("speak", False)
         if w.engine.run("Посчитай 6 * 7") != "42":
             raise RuntimeError("router failed")
         timer_answer = w.engine.run("Таймер на одну минуту")

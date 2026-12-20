@@ -684,7 +684,7 @@ class Window(QMainWindow):
             self.set_state("Ожидание")
             if (
                 (
-                    self.db.get("speak", False)
+                    self.voice.speech_enabled()
                     or clean(activate(text, True)).startswith("прочитай")
                 )
                 and answer
@@ -1393,14 +1393,18 @@ class Window(QMainWindow):
         )
         l.addWidget(self.probe_info)
         l.addWidget(label("СИНТЕЗ", "tag"))
-        self.speak_option = self.pref(6, "Озвучивать ответы", "speak", False)
+        self.speak_option = self.pref(
+            6, "Озвучивать ответы", "speak", self.voice.has_builtin()
+        )
         self.speaker_choice = self.pref(
             6,
             "Голос",
             "speaker",
             "baya",
             {
-                "baya": "Baya · женский",
+                "baya": "Baya · встроенный"
+                if self.voice.has_builtin()
+                else "Baya · женский",
                 "aidar": "Aidar · мужской",
                 "kseniya": "Kseniya · женский",
                 "xenia": "Xenia · женский",
@@ -1838,6 +1842,11 @@ class Window(QMainWindow):
 
         self.job(lambda: check_ru(self.voice.root), complete, complete)
 
+    def model_available(self, key, *, full=False):
+        return (key == "Silero TTS" and self.voice.has_builtin(full=full)) or valid(
+            self.voice.root, key, full=full
+        )
+
     def models_ready(self):
         self.downloading = False
         self.pause_button.setEnabled(False)
@@ -1850,7 +1859,7 @@ class Window(QMainWindow):
         self.voice_next.setVisible(
             self.ru_checked
             and all(
-                valid(self.voice.root, key) and key not in self.needs_repair
+                self.model_available(key) and key not in self.needs_repair
                 for key in SPEECH_PACK
             )
         )
@@ -1860,7 +1869,7 @@ class Window(QMainWindow):
             else "Скачать голосовой набор"
         )
         for k, b in self.model_buttons.items():
-            exists = valid(self.voice.root, k)
+            exists = self.model_available(k)
             b.setText(
                 "Восстановить"
                 if k in self.needs_repair
@@ -1873,7 +1882,9 @@ class Window(QMainWindow):
             b.setEnabled(True)
         if not self.model_status.text():
             self.model_status.setText(
-                "Речь RU, WeSpeaker, VAD и TTS   •   115,1 МБ   •   для личного использования"
+                "Русский голос встроен. Для микрофона нужны Речь RU, WeSpeaker и VAD · 75 МБ."
+                if self.voice.has_builtin()
+                else "Речь RU, WeSpeaker, VAD и TTS   •   115,1 МБ   •   для личного использования"
             )
 
     def download(self, selection, archive=None, gguf=None):
@@ -1887,7 +1898,7 @@ class Window(QMainWindow):
             not archive
             and len(keys) == 1
             and keys[0] not in self.needs_repair
-            and valid(self.voice.root, keys[0])
+            and self.model_available(keys[0])
         )
         if not verify_only and not archive and not gguf:
             media = bundled(keys)
@@ -1921,7 +1932,7 @@ class Window(QMainWindow):
 
         def transfer():
             if verify_only:
-                if not valid(self.voice.root, keys[0], full=True):
+                if not self.model_available(keys[0], full=True):
                     return False
                 if keys == ("Речь RU",):
                     check_ru(self.voice.root)
@@ -1976,7 +1987,10 @@ class Window(QMainWindow):
                 notice("Проверка")
                 progress(0, CAT[key].size)
                 try:
-                    download_model(self.voice.root, key, progress)
+                    if key == "Silero TTS" and self.voice.has_builtin(full=True):
+                        progress(CAT[key].size, CAT[key].size)
+                    else:
+                        download_model(self.voice.root, key, progress)
                 except InterruptedError:
                     raise
                 except (ValueError, OSError) as exc:
@@ -2117,7 +2131,7 @@ class Window(QMainWindow):
             QApplication.beep()
         if self.tray:
             self.tray.showMessage("AKI", text)
-        if self.db.get("speak", False) and not self.busy and self.voice.can_speak():
+        if self.voice.speech_enabled() and not self.busy and self.voice.can_speak():
             self.voice.speak(text)
 
     def extras(self):

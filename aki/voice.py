@@ -4,6 +4,7 @@ import hashlib, json, os, threading, time, re, wave
 import numpy as np
 from .models import CAT, model_root, valid
 from .russian import spoken
+from .offline import package_path
 from .profile import Profile, WESPEAKER_DIM, broadband_noise
 
 
@@ -299,6 +300,7 @@ class Voice:
         self.speech_lock = threading.Lock()
         self.epoch = 0
         self.synth = None
+        self.builtin = package_path(CAT["Silero TTS"].file)
         self.last_speech = 0
         self.manual_until = 0
 
@@ -427,16 +429,35 @@ class Voice:
             else "Вход открылся, но сигнал очень слабый. Проверьте кнопку отключения, уровень и выбранный вход.",
         )
 
+    def has_builtin(self, *, full=False):
+        return self.builtin is not None and valid(
+            self.builtin.parent, "Silero TTS", full=full
+        )
+
+    def speech_enabled(self):
+        # Keep a user's explicit opt-out, even when the installer supplies Baya.
+        return self.db.get("speak", self.has_builtin())
+
     def can_speak(self):
-        return self.db.get("speaker", "baya") == "Windows" or valid(
-            self.root, "Silero TTS"
+        return (
+            self.db.get("speaker", "baya") == "Windows"
+            or self.has_builtin()
+            or valid(self.root, "Silero TTS")
         )
 
     def render(self, text):
         import torch
 
-        p = self.root / "v4_ru.pt"
         if self.synth is None:
+            p = (
+                self.builtin
+                if self.has_builtin()
+                else self.root / CAT["Silero TTS"].file
+            )
+            if not p.is_file() or p.is_symlink():
+                raise ValueError(
+                    "Русский голос не найден. Восстановите AKI из полного комплекта или установите Silero TTS."
+                )
             # Avoid the narrow fopen path on Windows. Verify and deserialize the
             # same open file, including when the profile contains Cyrillic.
             with p.open("rb") as source:
@@ -450,8 +471,11 @@ class Voice:
                 self.synth = torch.package.PackageImporter(source).load_pickle(
                     "tts_models", "model"
                 )
+        speaker = self.db.get("speaker", "baya")
         return self.synth.apply_tts(
-            text=spoken(text), speaker=self.db.get("speaker", "baya"), sample_rate=24000
+            text=spoken(text),
+            speaker="baya" if speaker == "Windows" else speaker,
+            sample_rate=24000,
         ).numpy()
 
     def speak(self, text):
@@ -466,12 +490,18 @@ class Voice:
                 self.notify("speech", "Ответ")
                 try:
                     if self.db.get("speaker", "baya") == "Windows":
-                        self.windows(text, ticket)
-                        return
+                        try:
+                            if self.windows(text, ticket):
+                                return
+                        except Exception:
+                            if not (
+                                self.has_builtin() or valid(self.root, "Silero TTS")
+                            ):
+                                raise ValueError(
+                                    "Русский голос Windows недоступен. Восстановите встроенный голос AKI."
+                                ) from None
                     import sounddevice as sd
 
-                    if not (self.root / "v4_ru.pt").is_file():
-                        raise ValueError("Скачайте Silero TTS или выберите Windows.")
                     output, output_rate = selected_device(self.db, sd, "output")
                     for phrase in re.findall(r".{1,180}(?:\s+|$)", text[:2000], re.S):
                         if ticket != self.epoch:
@@ -486,16 +516,27 @@ class Voice:
                             * self.db.get("gain", 80)
                             / 100
                         )
-                        with sd.OutputStream(
-                            device=output,
-                            samplerate=output_rate,
-                            channels=1,
-                            dtype="float32",
-                        ) as out:
+                        if ticket != self.epoch:
+                            return
+                        options = dict(
+                            device=output, samplerate=output_rate, dtype="float32"
+                        )
+                        try:
+                            stream = sd.OutputStream(channels=1, **options)
+                        except Exception:
+                            stream = sd.OutputStream(channels=2, **options)
+                            x = np.repeat(x[:, None], 2, axis=1)
+                        with stream as out:
                             for i in range(0, len(x), 768):
                                 if ticket != self.epoch:
                                     return
-                                self.meter(spectrum(x[i : i + 768]))
+                                self.meter(
+                                    spectrum(
+                                        x[i : i + 768]
+                                        if x.ndim == 1
+                                        else x[i : i + 768, 0]
+                                    )
+                                )
                                 out.write(x[i : i + 768])
                         time.sleep(self.db.get("pause", 150) / 1000)
                 except Exception as e:
@@ -516,14 +557,18 @@ class Voice:
             voice.Volume = self.db.get("gain", 80)
             voice.Rate = int((self.db.get("speed", 100) - 100) / 10)
             for v in voice.GetVoices():
-                if "419" in v.GetAttribute("Language"):
+                languages = v.GetAttribute("Language").lower().split(";")
+                if any(code.strip().lstrip("0") == "419" for code in languages):
                     voice.Voice = v
                     break
+            else:
+                return False
             voice.Speak(text[:2000], 1 | 16)
             while not voice.WaitUntilDone(50):
                 if ticket != self.epoch:
                     voice.Speak("", 3)
                     break
+            return True
         finally:
             pythoncom.CoUninitialize()
 

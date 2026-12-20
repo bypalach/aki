@@ -92,6 +92,7 @@ def seed_data(root):
             "verify": True,
             "threshold": 68,
             "tray": False,
+            "speak": False,
             "hot_enabled": False,
             "onboarded": True,
             "anim": False,
@@ -235,12 +236,17 @@ def run(previous=None):
                         "--check-document",
                         str(dest / "docs/AKI-guide-ru.pdf"),
                     ]
+                    if release == __version__:
+                        command.append("--check-builtin")
                     subprocess.run(command, env=env, cwd=dest, check=True, timeout=240)
                     result = report.read_text(encoding="utf8").splitlines()
                     if not result or result[-1] != "PASS":
                         raise RuntimeError(
                             "Installed application did not pass self-test."
                         )
+                    for line in result:
+                        if line.startswith("OK offline default Russian voice"):
+                            print(line, flush=True)
                     print("OK installed application / HTTPS / PDF", flush=True)
         finally:
             if uninstall.is_file() and uninstall.resolve().is_relative_to(

@@ -1,4 +1,4 @@
-AKI • персональная сборка. Модели не входят в дистрибутив.
+AKI • персональная сборка. Голос Silero v4_ru включён в сборку Windows.
 
 PySide6 и Qt 6.8.3 используются как отдельно заменяемые динамические библиотеки
 в каталоге _internal. Условия LGPL v3 и GPL v3 приложены. Исходные тексты
@@ -9,9 +9,10 @@ https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.8.3
 Модификация и отладка заменённых библиотек допускаются на условиях лицензий.
 AKI не связан с The Qt Company, Microsoft, Qwen или другими поставщиками.
 
-Условия зависимостей Python см. в подкаталогах licenses. Модели устанавливаются
+Условия зависимостей Python см. в подкаталогах licenses. Кроме русского голоса, модели устанавливаются
 отдельно от программы. Vosk RU и SPK, WeSpeaker VoxCeleb ResNet34, Qwen3, Qwen2.5-VL — Apache-2.0.
-Silero VAD — MIT. Silero TTS v4 от Silero — CC BY-NC-SA 4.0, личное
+Silero VAD — MIT. Оригинальный голос без изменений https://models.silero.ai/models/tts/ru/v4_ru.pt
+Silero TTS v4 от Silero — CC BY-NC-SA 4.0, личное
 некоммерческое использование: https://creativecommons.org/licenses/by-nc-sa/4.0/
 https://github.com/snakers4/silero-models/blob/master/LICENSE
 В описании Silero сокращение лицензии отличается. Здесь учтено условие

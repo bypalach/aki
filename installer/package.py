@@ -2,11 +2,14 @@
 
 import argparse
 import hashlib
+import sys
 import tomllib
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(ROOT))
 DIST = ROOT / "dist"
 DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md", "HANDOFF.md", "PROMPT-RU.txt")
 SOURCE = (
@@ -80,7 +83,7 @@ def excluded(name):
     )
 
 
-def archive(path, entries):
+def archive(path, entries, *, portable=False):
     temp = path.with_suffix(".zip.part")
     names = set()
     try:
@@ -88,7 +91,15 @@ def archive(path, entries):
             temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
         ) as z:
             for file, name in entries:
-                if name.casefold() in names or excluded(name):
+                allowed_voice = False
+                if portable and name == "offline/v4_ru.pt":
+                    from aki.models import valid
+
+                    allowed_voice = (
+                        valid(file.parent, "Silero TTS", full=True)
+                        and file.name == "v4_ru.pt"
+                    )
+                if name.casefold() in names or (excluded(name) and not allowed_voice):
                     raise ValueError(f"Unexpected archive entry {name}")
                 names.add(name.casefold())
                 z.write(file, "AKI/" + name)
@@ -156,7 +167,12 @@ def build(dest, source_only=False):
     if source_only:
         return
     installation = DIST / "AKI"
-    for rel in ("AKI.exe", "_internal/aki/phone.html", "licenses/NOTICE.txt"):
+    for rel in (
+        "AKI.exe",
+        "_internal/aki/phone.html",
+        "licenses/NOTICE.txt",
+        "offline/v4_ru.pt",
+    ):
         if not (installation / rel).is_file():
             raise FileNotFoundError(rel)
     setup = DIST / "AKI-Setup.exe"
@@ -164,7 +180,7 @@ def build(dest, source_only=False):
         raise FileNotFoundError(setup.name)
     portable = dest / "AKI-portable-x64.zip"
     entries = [*docs, *items(installation, ("**/*",))]
-    archive(portable, entries)
+    archive(portable, entries, portable=True)
     script = dest / "AKI-Check.ps1"
     verifier(script, entries)
     write_hashes(dest / "SHA256SUMS.txt", [setup, portable, source, script])
