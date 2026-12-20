@@ -202,6 +202,8 @@ def test_real_meter_path_stereo_only_without_models(tmp_path, monkeypatch):
     chunk[:, 1] = np.sin(np.arange(len(chunk)) * 0.07) * 0.12
     stream.__enter__.return_value.read.return_value = chunk, False
     sd.InputStream.side_effect = [OSError("mono unavailable"), stream]
+    monkeypatch.setattr("aki.voice.denied", lambda: False)
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", sd)
     monkeypatch.setattr(
         "aki.voice.vad", lambda _: pytest.fail("voice models not needed")

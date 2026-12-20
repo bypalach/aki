@@ -51,6 +51,8 @@ def test_disconnect_during_capture(tmp_path, monkeypatch):
     fake.query_devices.return_value = {"default_samplerate": 48000}
     stream = fake.InputStream.return_value.__enter__.return_value
     stream.read.side_effect = OSError("audio device disconnected")
+    monkeypatch.setattr("aki.voice.denied", lambda: False)
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
     monkeypatch.setattr("aki.voice.vad", lambda _: MagicMock())
     events = []
@@ -100,6 +102,8 @@ def test_echo_blocked(tmp_path, monkeypatch):
     detector.empty.return_value = False
     detector.front.samples = np.zeros(5000)
     monkeypatch.setattr("aki.voice.vad", lambda _: detector)
+    monkeypatch.setattr("aki.voice.denied", lambda: False)
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
     seen = []
     v = Voice(
@@ -126,6 +130,8 @@ def test_changed_device_does_not_capture(tmp_path, monkeypatch):
         "name": "Постороннее устройство",
         "default_samplerate": 16000,
     }
+    monkeypatch.setattr("aki.voice.denied", lambda: False)
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", sd)
     monkeypatch.setattr("aki.voice.vad", lambda *_: Mock())
     events = []
@@ -414,6 +420,8 @@ def test_playback_starting_during_recognition_keeps_non_command_modes(
     detector = MagicMock()
     detector.empty.return_value = False
     detector.front.samples = np.ones(16000, dtype="f")
+    monkeypatch.setattr("aki.voice.denied", lambda: False)
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", device)
     monkeypatch.setattr("aki.voice.vad", lambda _: detector)
     heard = Mock()
