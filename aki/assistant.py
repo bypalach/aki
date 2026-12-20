@@ -13,6 +13,7 @@ from . import (
     places,
     catalog,
     channels,
+    window_actions,
 )
 from .intelligence import Brain
 from .scenarios import Scenarios
@@ -25,6 +26,7 @@ def create(db, confirm=lambda *_: False, desktop=None, plugins=()):
         places,
         catalog,
         channels,
+        window_actions,
         control,
         vision,
         files,

@@ -351,6 +351,7 @@ class Engine:
             ):
                 return "Недоступно из этого источника."
             target = None
+            browser_target = None
             detail = s
             if (
                 name in ("keys", "window", "dictate", "named")
@@ -358,7 +359,13 @@ class Engine:
             ):
                 from .control import target_window, focus
 
-                target = target_window(m[2] if name == "named" else "")
+                if name == "keys" and ("вкладк" in m[0] or "страницу" in m[0]):
+                    from .window_actions import select
+
+                    browser_target = select(self, "browser")
+                    target = (browser_target.hwnd, browser_target.title)
+                else:
+                    target = target_window(m[2] if name == "named" else "")
                 detail += "\nОкно • " + target[1][:150]
                 if name == "dictate":
                     detail += "\nТекст заменит содержимое буфера обмена."
@@ -389,7 +396,11 @@ class Engine:
             if self.cancelled():
                 status = "отменено"
                 return "Отменено."
-            if target:
+            if browser_target:
+                from .window_actions import activate as activate_window
+
+                activate_window(browser_target)
+            elif target:
                 focus(target)
             self.state("Выполнение")
             result = sk.fn(m) if name != "scenario" else sk.fn(m, source, depth)

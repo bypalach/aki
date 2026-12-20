@@ -54,4 +54,11 @@ Invoke-Checked $ISCC @("installer\installer.iss")
 $Hash = Get-FileHash -Algorithm SHA256 -LiteralPath "dist\AKI-Setup.exe"
 "$($Hash.Hash.ToLower())  AKI-Setup.exe" | Set-Content -Encoding ascii dist\AKI-Setup.exe.sha256
 Invoke-Checked $Py @("-m","installer.package")
+$InstallerDigest = $Hash.Hash.ToLowerInvariant()
+$Expected = "$InstallerDigest  AKI-Setup.exe"
+if ((Get-Content -LiteralPath dist\SHA256SUMS.txt) -cnotcontains $Expected) { throw 'Installer SHA-256 mismatch' }
+Write-Host "AKI-Setup.exe SHA-256 $InstallerDigest"
+if ($env:GITHUB_STEP_SUMMARY) {
+    "AKI-Setup.exe SHA-256 **$InstallerDigest**" | Add-Content -Encoding utf8 -LiteralPath $env:GITHUB_STEP_SUMMARY
+}
 Write-Host "Ready in $Root\dist"
