@@ -13,6 +13,10 @@ class TransferError(ValueError):
     """A failure on one source. Disk errors and user cancellation must propagate."""
 
 
+class RangeRejected(TransferError):
+    """A source cannot continue this partial file."""
+
+
 def _notice(progress, text):
     callback = getattr(progress, "notice", None)
     if callback:
@@ -20,6 +24,8 @@ def _notice(progress, text):
 
 
 def _read(response, partial, start, size, progress):
+    if start and response.status_code == 416:
+        raise RangeRejected("Источник не поддержал продолжение загрузки.")
     response.raise_for_status()
     if urlsplit(getattr(response, "url", "") or "").scheme == "http":
         raise TransferError("Источник перенаправил запрос на незащищённый адрес.")
@@ -30,7 +36,7 @@ def _read(response, partial, start, size, progress):
             r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", "")
         )
         if not match or tuple(map(int, match.groups())) != (start, size - 1, size):
-            raise TransferError("Сервер прислал неверный диапазон данных.")
+            raise RangeRejected("Сервер прислал неверный диапазон данных.")
     elif response.status_code == 200:
         # The server ignored Range. Never append a second full copy.
         start = 0
@@ -85,6 +91,7 @@ def download(url, path, size, sha, progress=lambda *_: None):
             raise TransferError(
                 "Соединение с сервером прервалось или истекло время ожидания."
             ) from None
+    _notice(progress, "Проверка SHA-256")
     with part.open("rb") as f:
         value = hashlib.file_digest(f, "sha256").hexdigest()
     if value != sha:
@@ -107,7 +114,17 @@ def fetch(urls, path, size, sha, progress):
         )
         _notice(progress, f"{label} · {name}")
         try:
-            download(url, path, size, sha, progress)
+            try:
+                download(url, path, size, sha, progress)
+            except RangeRejected:
+                part = path.with_suffix(path.suffix + ".part")
+                if not part.is_file() or not part.stat().st_size:
+                    raise
+                # Do not replay the same rejected Range on every mirror.
+                # Only discard our own .part, never the installed file.
+                part.unlink()
+                _notice(progress, "Сервер отклонил докачку. Загружаю заново")
+                download(url, path, size, sha, progress)
             return
         except TransferError as exc:
             if index == len(urls):

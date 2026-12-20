@@ -40,6 +40,7 @@ from .profile import DEFAULT_THRESHOLD
 from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
+    check_ru,
     SPEECH_PACK,
     GIGA,
     valid,
@@ -214,6 +215,7 @@ class Window(QMainWindow):
         self.timer.timeout.connect(self.tick)
         if boot:
             self.timer.start(1000)
+            self.check_existing_ru()
             self.setup_tray()
             # Audio selectors must not wait for WMI, GPU probes or llama.cpp.
             self.refresh_audio()
@@ -1639,6 +1641,11 @@ class Window(QMainWindow):
         )
         self.model_buttons = {}
         self.needs_repair = set()
+        self.ru_checked = False
+        self.model_request = 0
+        self.retry_request = None
+        self.retry_button = button("Повторить", self.retry_download, "chip")
+        self.retry_button.hide()
         self.downloading = False
         self.model_status = label("", "muted", True)
         self.model_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -1669,6 +1676,7 @@ class Window(QMainWindow):
         )
         l.addLayout(self.model_actions)
         l.addWidget(self.model_status)
+        l.addWidget(self.retry_button)
         l.addWidget(self.use_model)
         l.addWidget(self.voice_next)
         self.progress = QProgressBar()
@@ -1804,6 +1812,32 @@ class Window(QMainWindow):
             self.model_status.setText("Файл недоступен. Проверьте модель ещё раз.")
         self.use_model.hide()
 
+    def retry_download(self):
+        if self.retry_request:
+            self.download(*self.retry_request)
+
+    def retry_offer(self, keys, archive=None, gguf=None):
+        self.retry_request = (keys, archive, gguf)
+        self.retry_button.show()
+        self.stack.widget(9).ensureWidgetVisible(self.retry_button)
+
+    def check_existing_ru(self):
+        if not valid(self.voice.root, "Речь RU"):
+            return
+        generation = self.model_request
+
+        def complete(message=None):
+            if generation != self.model_request or self.downloading:
+                return
+            self.ru_checked = not message
+            if message:
+                self.needs_repair.add("Речь RU")
+                self.model_status.setText(message)
+                self.retry_offer(("Речь RU",))
+            self.models_ready()
+
+        self.job(lambda: check_ru(self.voice.root), complete, complete)
+
     def models_ready(self):
         self.downloading = False
         self.pause_button.setEnabled(False)
@@ -1814,7 +1848,8 @@ class Window(QMainWindow):
         self.default_models_button.setEnabled(True)
         self.pause_button.setText("Приостановить")
         self.voice_next.setVisible(
-            all(
+            self.ru_checked
+            and all(
                 valid(self.voice.root, key) and key not in self.needs_repair
                 for key in SPEECH_PACK
             )
@@ -1845,6 +1880,9 @@ class Window(QMainWindow):
         if self.downloading:
             return
         keys = (selection,) if isinstance(selection, str) else tuple(selection)
+        self.model_request += 1
+        self.retry_button.hide()
+        self.retry_request = None
         verify_only = (
             not archive
             and len(keys) == 1
@@ -1861,6 +1899,9 @@ class Window(QMainWindow):
                     if set(keys) <= set(SPEECH_PACK):
                         keys = SPEECH_PACK
         self.downloading = True
+        if "Речь RU" in keys:
+            self.ru_checked = False
+            self.voice_next.hide()
         self.pack_button.setEnabled(False)
         self.local_pack_button.setEnabled(False)
         self.gguf_button.setEnabled(False)
@@ -1880,7 +1921,11 @@ class Window(QMainWindow):
 
         def transfer():
             if verify_only:
-                return valid(self.voice.root, keys[0], full=True)
+                if not valid(self.voice.root, keys[0], full=True):
+                    return False
+                if keys == ("Речь RU",):
+                    check_ru(self.voice.root)
+                return True
             done = 0
             last = -1
 
@@ -1944,6 +1989,11 @@ class Window(QMainWindow):
                 done += CAT[key].size
 
         def fail(msg):
+            retry_keys = tuple(failures) or keys
+            if not self.cancel_download.is_set():
+                if "Речь RU" in retry_keys:
+                    self.needs_repair.add("Речь RU")
+                self.retry_offer(retry_keys, archive, gguf)
             self.models_ready()
             self.model_status.setText(msg)
             if not self.cancel_download.is_set():
@@ -1960,6 +2010,8 @@ class Window(QMainWindow):
                 return
             ready = (result,) if gguf else tuple(k for k in keys if k not in failures)
             self.needs_repair.difference_update(ready)
+            if "Речь RU" in ready:
+                self.ru_checked = True
             if failures:
                 prefix = (
                     "Проверено по SHA-256 · " + ", ".join(ready) + ". " if ready else ""
@@ -1983,7 +2035,11 @@ class Window(QMainWindow):
                 return
             self.models_ready()
             self.progress.setValue(100)
-            self.model_status.setText("Проверено по SHA-256   •   " + ", ".join(ready))
+            self.model_status.setText(
+                "Проверено по SHA-256   •   "
+                + ", ".join(ready)
+                + ("   •   Vosk запущен" if "Речь RU" in ready else "")
+            )
             if ready == (GIGA,) and self.transcriber_choice.currentText() != GIGA:
                 self.use_model.setProperty("verified", GIGA)
                 self.use_model.setText("Выбрать GigaAM v4 для диктовки и WAV")

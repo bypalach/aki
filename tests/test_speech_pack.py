@@ -16,6 +16,9 @@ from aki.storage import Store
 @pytest.fixture
 def speech(tmp_path, monkeypatch):
     """Small data, real hashes, same directory/file mix as the four pinned models."""
+    monkeypatch.setattr(
+        "aki.speech_pack.check_ru", Mock()
+    )  # synthetic files, not a real Vosk model
     data = {}
     for i, k in enumerate(SPEECH_PACK):
         body = f"speech model {i}".encode()

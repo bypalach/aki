@@ -152,7 +152,12 @@ def startup(w):
         splash,
         lambda: status.setText(
             "Хранилище готово  •  "
-            + str(sum(valid(w.voice.root, k) for k in CAT))
+            + str(
+                sum(
+                    valid(w.voice.root, k) and (k != "Речь RU" or w.ru_checked)
+                    for k in CAT
+                )
+            )
             + " моделей на диске"
         ),
     )

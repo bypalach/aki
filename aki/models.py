@@ -177,6 +177,32 @@ def valid(root, key, *, full=False):
 _lock = threading.Lock()
 
 
+def check_ru(root, progress=None):
+    """Use the same native decoder as dictation, including Windows path handling."""
+    from .voice import Recognizer
+
+    if callback := getattr(progress, "notice", None):
+        callback("Проверка запуска Vosk")
+    try:
+        decoder = Recognizer(Path(root)).decoder(False)
+        decoder.AcceptWaveform(bytes(3200))
+        decoder.FinalResult()
+    except (ImportError, OSError) as exc:
+        raise ValueError(
+            "Речь RU • не удалось загрузить библиотеку Vosk. Восстановите AKI из полного комплекта x64."
+        ) from exc
+    except MemoryError as exc:
+        raise ValueError(
+            "Речь RU • не хватает памяти для запуска Vosk. Закройте другие программы и повторите."
+        ) from exc
+    except ValueError as exc:
+        raise ValueError(f"Речь RU • проверка Vosk. {exc}") from exc
+    except Exception as exc:
+        raise ValueError(
+            "Речь RU • Vosk не смог открыть проверенную модель. Проверьте доступ к папке моделей и повторите."
+        ) from exc
+
+
 def _publish(stage, dest):
     """Move a verified directory or file into place, restoring it on failure."""
     backup = dest.with_name(f"{dest.name}.damaged-{time.time_ns()}")
@@ -214,6 +240,8 @@ def install(root, key, progress=lambda *_: None, *, source=None):
             ):
                 raise ValueError("Нужен полный оригинальный ZIP Vosk из каталога AKI.")
         if valid(root, key, full=True):
+            if key == "Речь RU":
+                check_ru(root, progress)
             progress(m.size, m.size)
             return dest
         if dest.is_symlink() or (dest.is_dir() and m.file not in FILES):
@@ -227,25 +255,49 @@ def install(root, key, progress=lambda *_: None, *, source=None):
         elif path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError("Проверьте путь модели. Ссылки и папки не заменяются.")
         elif not (archive and path.is_file() and digest(path) == m.sha):
-            fetch(urls_for(key, m), path, m.size, m.sha, progress)
+            try:
+                fetch(urls_for(key, m), path, m.size, m.sha, progress)
+            except PermissionError as exc:
+                raise ValueError(
+                    "Загрузка • нет доступа на запись. Выберите доступную папку моделей."
+                ) from exc
+            except OSError as exc:
+                raise ValueError(
+                    "Загрузка • не удалось сохранить файл. Проверьте место и права на диске моделей."
+                ) from exc
         if archive:
+            if callback := getattr(progress, "notice", None):
+                callback("Распаковка и проверка файлов")
             unpacked = sum(item[0] for item in FILES[m.file].values())
             if shutil.disk_usage(root).free < unpacked:
                 raise ValueError(
                     "Недостаточно места для распаковки. Проверенный архив оставлен на диске."
                 )
-            with (
-                tempfile.TemporaryDirectory(dir=root) as temp,
-                zipfile.ZipFile(path) as z,
-            ):
-                # Only extract known relative paths from the pinned archive.
-                for name in FILES[m.file]:
-                    z.extract(f"{m.file}/{name}", temp)
-                if not valid(temp, key, full=True):
-                    raise ValueError("Ошибка целостности распакованной модели.")
-                _publish(Path(temp) / m.file, dest)
+            try:
+                with (
+                    tempfile.TemporaryDirectory(dir=root) as temp,
+                    zipfile.ZipFile(path) as z,
+                ):
+                    # Only extract known relative paths from the pinned archive.
+                    for name in FILES[m.file]:
+                        z.extract(f"{m.file}/{name}", temp)
+                    if not valid(temp, key, full=True):
+                        raise ValueError(
+                            "Ошибка целостности распакованной модели. Повторите установку."
+                        )
+                    _publish(Path(temp) / m.file, dest)
+            except (zipfile.BadZipFile, KeyError, EOFError) as exc:
+                raise ValueError(
+                    "Распаковка • ZIP повреждён или неполон. Повторите загрузку."
+                ) from exc
+            except OSError as exc:
+                raise ValueError(
+                    "Распаковка • проверьте место на диске, права на папку моделей и закройте другие копии AKI."
+                ) from exc
             if source is None:
-                path.unlink()
+                path.unlink(missing_ok=True)
+            if key == "Речь RU":
+                check_ru(root, progress)
             progress(m.size, m.size)
         return dest
 

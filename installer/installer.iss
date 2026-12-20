@@ -1,4 +1,4 @@
-#define Version "0.1.5"
+#define Version "0.1.6"
 [Setup]
 SetupArchitecture=x64
 AppId={{A3D90C3F-281E-40B8-B534-D57026836AE5}

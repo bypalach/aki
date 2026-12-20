@@ -8,7 +8,7 @@ import time
 import zipfile
 
 from .asr_manifest import FILES
-from .models import CAT, SPEECH_PACK, _lock, valid
+from .models import CAT, SPEECH_PACK, _lock, valid, check_ru
 
 NOTICES = (
     "README.md",
@@ -127,3 +127,4 @@ def install_pack(root, source, progress=lambda *_: None):
             except (zipfile.BadZipFile, EOFError) as exc:
                 raise ValueError("Архив речи повреждён. Скачайте его заново.") from exc
             _commit(root, Path(tmp))
+        check_ru(root, progress)
