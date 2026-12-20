@@ -436,3 +436,29 @@ def test_playback_starting_during_recognition_keeps_non_command_modes(
     voice.listen(mode)
     heard.assert_called_once()
     assert heard.call_args.args[0] == ("interrupt" if mode == "continuous" else mode)
+
+
+@pytest.mark.parametrize("mode", ["once", "continuous", "probe"])
+def test_pause_per_voice_mode_preserves_enrollment(tmp_path, monkeypatch, mode):
+    from unittest.mock import Mock
+    from aki.voice import DEFAULT_PAUSE_MS
+
+    db = Store(tmp_path)
+    v = Voice(db, None, None, None)
+    detector = Mock()
+    monkeypatch.setattr("aki.voice.vad", detector)
+    assert DEFAULT_PAUSE_MS == 650
+    v.speech_detector(mode)
+    detector.assert_called_once_with(v.root)
+    db.set("command_pause_ms", 1100)
+    v.speech_detector(mode)
+    detector.assert_called_with(v.root, 1100)
+    v.speech_detector("enroll")
+    detector.assert_called_with(v.root)
+    detector.reset_mock()
+    assert v.speech_detector("level") is None
+    detector.assert_not_called()
+    db.set("command_pause_ms", 40000)
+    v.speech_detector(mode)
+    detector.assert_called_once_with(v.root)
+    db.close()

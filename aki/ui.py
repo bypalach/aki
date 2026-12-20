@@ -1416,6 +1416,15 @@ class Window(QMainWindow):
         )
         self.pref(6, "Проверять владельца перед голосовыми командами", "verify", True)
         self.pref(6, "Порог совпадения, %", "threshold", DEFAULT_THRESHOLD, (30, 95))
+        from .voice import DEFAULT_PAUSE_MS
+
+        pause = self.pref(
+            6, "Пауза до конца команды, мс", "command_pause_ms", DEFAULT_PAUSE_MS, (450, 1500)
+        )
+        pause.setSingleStep(50)
+        pause.setToolTip(
+            "Применяется при следующем включении микрофона. При длинных паузах увеличьте значение и проверьте голос."
+        )
         self.match_bar = QProgressBar()
         self.match_bar.setValue(0)
         l.addWidget(row(label("Совпадение голоса"), self.match_bar))

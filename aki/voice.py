@@ -110,7 +110,10 @@ def spectrum(x):
     return np.clip(np.sqrt(bins.reshape(32, 6).mean(axis=1) / 3), 0, 1).tolist()
 
 
-def vad(root):
+DEFAULT_PAUSE_MS = 650
+
+
+def vad(root, pause_ms=DEFAULT_PAUSE_MS):
     import sherpa_onnx as so
 
     p = root / "vad.onnx"
@@ -118,7 +121,7 @@ def vad(root):
         raise ValueError("Проверьте Silero VAD в разделе моделей.")
     c = so.VadModelConfig()
     c.silero_vad.model = str(p)
-    c.silero_vad.min_silence_duration = 0.95
+    c.silero_vad.min_silence_duration = pause_ms / 1000
     c.silero_vad.max_speech_duration = 14
     c.sample_rate = 16000
     return so.VoiceActivityDetector(c, buffer_size_in_seconds=25)
@@ -372,12 +375,26 @@ class Voice:
             return self.rec.decode(x, legacy=True)
         return self.rec.decode(x)
 
+    def speech_detector(self, mode):
+        # Calibration and enrollment keep the original segment boundaries.
+        if mode == "level":
+            return None
+        delay = self.db.get("command_pause_ms", DEFAULT_PAUSE_MS)
+        if (
+            mode in ("continuous", "once", "probe")
+            and type(delay) is int
+            and 450 <= delay <= 1500
+            and delay != DEFAULT_PAUSE_MS
+        ):
+            return vad(self.root, delay)
+        return vad(self.root)
+
     @audio_session()
     def listen(self, mode):
         try:
             import sounddevice as sd
 
-            detector = None if mode == "level" else vad(self.root)
+            detector = self.speech_detector(mode)
             if self.cancel.is_set():
                 return
             device, rate = selected_device(self.db, sd, "input")
