@@ -150,7 +150,8 @@ def test_edit_appointment(qtbot, tmp_path, qapp):
     assert before[0] == after[0] and after[2] > before[2]
 
 
-def test_hidden_widget_and_mic(qtbot, tmp_path, qapp):
+def test_hidden_widget_and_mic(qtbot, tmp_path, qapp, monkeypatch):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     w = Window(Store(tmp_path), boot=False)
     qtbot.addWidget(w)
     w.show()
@@ -369,6 +370,7 @@ def test_guide_examples_and_recorder_confirmation(qtbot, tmp_path):
 
 def test_voice_probe_is_never_an_action(qtbot, tmp_path, monkeypatch):
     """The probe accepts even a dangerous sample without submitting it to the router."""
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     import numpy as np
     from unittest.mock import Mock
     import threading
@@ -419,6 +421,7 @@ def test_voice_probe_is_never_an_action(qtbot, tmp_path, monkeypatch):
 
 
 def test_stop_probe_and_preserve_draft(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     from unittest.mock import Mock
 
     w = Window(Store(tmp_path), boot=False)
@@ -463,6 +466,7 @@ def test_stop_cancels_local_command_queued_behind_phone(qtbot, tmp_path):
 def test_unreadable_voice_profile_blocks_capture_but_can_be_replaced(
     qtbot, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     from unittest.mock import Mock
     from aki.profile import Profile
 

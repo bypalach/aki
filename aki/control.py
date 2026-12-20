@@ -1,6 +1,8 @@
 """Explicit desktop actions. Preserve the target across the local confirmation dialog."""
 
 import os, sys, subprocess, time
+from .basic import choices
+from .russian import words
 from .windows import windows
 from .storage import SECRET
 
@@ -113,11 +115,16 @@ def install(e):
     def named(m):
         return e.desktop.window("закрой") if m[1] == "закрой" else "Окно выбрано."
 
+    # PortAudio IDs are zero-based. Windows displays a separate one-based list.
+    # Match complete numbers so two unrelated digits cannot become one ID.
+    spoken_ids = {words(i): i for i in range(101)}
+
     def output(m):
         from .voice import devices
 
+        target = int(m[1]) if m[1].isdigit() else spoken_ids[m[1]]
         for i, name, _, channels in devices():
-            if i == int(m[1]) and channels:
+            if i == target and channels:
                 e.db.set("output_name", name)
                 e.db.set("output", i)
                 return "Вывод Silero • " + name
@@ -202,7 +209,13 @@ def install(e):
         "Выбери окно блокнот",
         2,
     )
-    r("output", r"вывод голоса (\d{1,3})", output, "Вывод голоса 2", 2)
+    r(
+        "output",
+        r"вывод голоса (\d{1,3}|" + choices(spoken_ids) + ")",
+        output,
+        "Вывод голоса 2",
+        2,
+    )
     r("rgb", r"подсветка (красная|синяя|белая|выключена)", rgb, "Подсветка красная", 2)
     r("home", r"(включи|выключи) свет дома", home, "Включи свет дома", 2)
 
@@ -221,7 +234,7 @@ def install(e):
                 return "\n".join(
                     f"{i + 1} • {d.FriendlyName}" for i, d in enumerate(devices)
                 )
-            idx = int(m[1]) - 1
+            idx = (int(m[1]) if m[1].isdigit() else spoken_ids[m[1]]) - 1
             if not 0 <= idx < len(devices):
                 raise ValueError("Уточните номер устройства.")
             d = devices[idx]
@@ -232,7 +245,9 @@ def install(e):
 
     r(
         "system_output",
-        r"устройства вывода|переключи звук на устройство (\d\d?)",
+        r"устройств[ао] вывода|переключи звук на устройство (\d\d?|"
+        + choices(words(i) for i in range(1, 100))
+        + ")",
         system_output,
         "Устройства вывода",
         2,

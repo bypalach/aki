@@ -112,6 +112,7 @@ def window(qtbot, tmp_path, qapp):
 
 
 def test_manual_draft_is_not_routed_or_saved(qtbot, window, monkeypatch):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     w = window
     w.entry.setText("До этого")
     w.db.set("verify", False)
@@ -267,6 +268,7 @@ def test_narrow_wav_draft_and_selection(window, qtbot, monkeypatch):
 
 
 def test_hotkey_cannot_replace_pending_or_visible_dictation(window, qtbot, monkeypatch):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     w = window
     w.db.set("transcriber", GIGA)
     monkeypatch.setattr("aki.transcript_ui.valid", lambda *a: True)

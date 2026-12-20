@@ -237,6 +237,9 @@ def install(e):
     )
     r(
         "move",
+        # An incomplete screenshot request must never become a file copy.
+        # Explicit «скопируй файл экран ...» remains a normal file operation.
+        r"(?!скопируй (?:снимок )?экрана? в буфер)"
         r"(скопируй|переименуй|перемести) (?:файл )?(.+?) (?:в (?!папке )|как )(.+)",
         move,
         "Переименуй файл план.txt в итог.txt",

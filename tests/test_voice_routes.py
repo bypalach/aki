@@ -212,7 +212,8 @@ def test_voice_diagnostics_and_safe_export(window, tmp_path, monkeypatch):
     assert target.read_text() == "existing"
 
 
-def test_unreadable_profile_reports_stage_without_replacing_file(window):
+def test_unreadable_profile_reports_stage_without_replacing_file(window, monkeypatch):
+    monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     w = window
     del w.profile.load
     w.voice.start = Mock()

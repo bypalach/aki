@@ -5,7 +5,7 @@ from datetime import datetime
 from .planning import next_time, split_clock, parse_duration
 from .basic import number, choices, NUM
 from .hardware import MODES
-from .russian import noun
+from .russian import noun, words
 
 OPS = {
     ast.Add: operator.add,
@@ -88,6 +88,38 @@ AMOUNT = (
     + choices(NUM)
     + "))?)"
 )
+
+
+# Keep case handling local to «от ... до ...», never rewrite user text.
+def _bounds():
+    bounds = {words(i): i for i in range(101)}
+    units = (
+        "нуля одного двух трех четырех пяти шести семи восьми девяти десяти "
+        "одиннадцати двенадцати тринадцати четырнадцати пятнадцати "
+        "шестнадцати семнадцати восемнадцати девятнадцати"
+    ).split()
+    tens = "двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста".split()
+    bounds.update({word: i for i, word in enumerate(units)})
+    for i, ten in enumerate(tens, 2):
+        bounds[ten] = 10 * i
+        for j in range(1, 10):
+            bounds[f"{ten} {units[j]}"] = i * 10 + j
+    bounds["ста"] = 100
+    return bounds
+
+
+BOUNDS = _bounds()
+BOUND = r"(\d{1,9}|" + choices(BOUNDS) + ")"
+
+
+def random_range(m):
+    def value(raw):
+        return int(raw) if raw.isdigit() else BOUNDS[raw]
+
+    low, high = (value(m[1]), value(m[2])) if m[1] else (1, 100)
+    if low > high:
+        raise ValueError("Нижняя граница больше верхней. Уточните диапазон.")
+    return str(random.randint(low, high))
 
 
 def convert(m):
@@ -179,8 +211,8 @@ def install(e):
     )
     r(
         "random",
-        r"(?:назови )?случайное число(?: от (\d{1,9}) до (\d{1,9}))?",
-        lambda m: str(random.randint(int(m[1] or 1), int(m[2] or 100))),
+        rf"(?:назови )?случайное число(?: от {BOUND} до {BOUND})?",
+        random_range,
         "Случайное число от 1 до 10",
     )
     r(
@@ -198,7 +230,7 @@ def install(e):
     )
     r(
         "cancel_timer",
-        r"отмени (?:последний )?таймер",
+        r"отмени (?:последний )?таймера?",
         timer_info,
         "Отмени последний таймер",
         2,
@@ -275,7 +307,7 @@ def install(e):
     )
     r(
         "calendar",
-        "календарь|мои напоминания",
+        "календарь|календари|мои напоминания",
         lambda m: (
             "\n".join(
                 datetime.fromtimestamp(t).strftime("%d.%m %H:%M") + "  " + v
