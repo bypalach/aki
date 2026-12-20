@@ -1,6 +1,5 @@
 """Drive a real first-run spoken reply with a synthetic audio sink, without network."""
 
-import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -21,7 +20,7 @@ def verify(app, window):
         OutputStream=lambda **_: sink,
     )
     with (
-        patch.dict(sys.modules, sounddevice=sd),
+        patch("aki.voice.output_driver", return_value=sd),
         patch("socket.socket.connect", side_effect=OSError("offline")) as connect,
         patch("socket.getaddrinfo", side_effect=OSError("offline")) as dns,
     ):

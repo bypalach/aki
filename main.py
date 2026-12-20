@@ -107,7 +107,7 @@ def smoke(app, output, models=None):
             log(
                 f"OK offline default Russian voice / Baya / {samples} frames at 48 kHz / virtual output / no LLM"
             )
-            w.clear_chat()
+            w.dialog.clear()
         # Diagnostics must never play through the user's real speakers.
         db.set("speak", False)
         if w.engine.run("Посчитай 6 * 7") != "42":
@@ -136,7 +136,7 @@ def smoke(app, output, models=None):
             from aki.conversation import Conversation
 
             db.set("keep_dialog", True)
-            w.engine.chat.add(0, "Тестовый вопрос", "Тестовый ответ")
+            w.engine.chat.add(w.engine.chat.generation, "Тестовый вопрос", "Тестовый ответ")
             reopened = Conversation(db)
             if (
                 not reopened.history

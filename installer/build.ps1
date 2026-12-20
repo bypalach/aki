@@ -32,7 +32,10 @@ Invoke-Checked $Py @("-m","installer.bundle_voice")
 $Report = Join-Path $Root "dist\diagnostics.txt"
 $Run = Start-Process -FilePath "$Root\dist\AKI\AKI.exe" -ArgumentList "--self-test `"$Report`" --check-panel --check-builtin" -PassThru
 if (-not $Run.WaitForExit(180000)) { $Run.Kill(); throw "Self-test timed out" }
-if ($Run.ExitCode -ne 0 -or (Get-Content -LiteralPath $Report -Tail 1) -ne 'PASS') { throw "EXE self-test failed. See $Report" }
+if ($Run.ExitCode -ne 0 -or (Get-Content -LiteralPath $Report -Tail 1) -ne 'PASS') {
+    if (Test-Path -LiteralPath $Report) { Get-Content -LiteralPath $Report -Encoding utf8 -Tail 15 }
+    throw "EXE self-test failed. See $Report"
+}
 if ($NoInstaller) { return }
 if ($UsePortableInno) {
     $File = Join-Path $Root "build\inno-7.1.1.exe"

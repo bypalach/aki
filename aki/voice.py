@@ -10,6 +10,11 @@ from .offline import package_path
 from .profile import Profile, WESPEAKER_DIM, broadband_noise
 
 
+def output_driver():
+    import sounddevice
+    return sounddevice
+
+
 def devices(*, refresh=False):
     import sounddevice as sd
 
@@ -536,7 +541,7 @@ class Voice:
                                 raise ValueError(
                                     "Русский голос Windows недоступен. Восстановите встроенный голос AKI."
                                 ) from None
-                    import sounddevice as sd
+                    sd = output_driver()
 
                     output, output_rate = selected_device(self.db, sd, "output")
                     for phrase in re.findall(r".{1,180}(?:\s+|$)", text[:2000], re.S):
