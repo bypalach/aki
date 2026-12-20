@@ -19,3 +19,11 @@ https://github.com/snakers4/silero-models/blob/master/LICENSE
 ShareAlike из полного текста лицензии. Тексты Silero приложены.
 Перед распространением проверьте права и требования всех компонентов,
 включая Inno Setup. Этот проект и его релизы автором сборки не публиковались.
+
+pymorphy3 2.0.6 and dawg2-python 0.9.0 (MIT) are used to normalize
+Russian words for channel name lookup. pymorphy3-dicts-ru 2.4.417150.4580142
+contains MIT code and unmodified dictionary data derived from OpenCorpora
+(https://opencorpora.org/), licensed under Creative Commons Attribution
+ShareAlike 3.0, https://creativecommons.org/licenses/by-sa/3.0/.
+Distribution and source: https://pypi.org/project/pymorphy3-dicts-ru/2.4.417150.4580142/
+https://github.com/no-plagiarism/pymorphy3-dicts

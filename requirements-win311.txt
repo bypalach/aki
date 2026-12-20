@@ -9,6 +9,7 @@ click==8.5.1
 colorama==0.4.6
 comtypes==1.5.0
 cryptography==51.0.1
+dawg2-python==0.9.0
 defusedxml==0.7.1
 diskcache==5.6.4
 fastapi==0.168.1
@@ -37,6 +38,8 @@ pydantic_core==2.50.5
 Pygments==2.21.0
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
+pymorphy3==2.0.6
+pymorphy3-dicts-ru==2.4.417150.4580142
 pypdf==7.4.1
 pypiwin32==223
 PySide6_Essentials==6.8.3

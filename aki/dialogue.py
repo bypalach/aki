@@ -38,6 +38,7 @@ class Reference:
     site: str = ""
     app: str = ""
     channel: str = ""
+    selection: object = None
     video: str = ""
     window: tuple = ()
     expires: float = 0

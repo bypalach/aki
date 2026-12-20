@@ -1,36 +1,36 @@
-"""Open known YouTube channels, then navigate by publication date, never rank."""
+"""Resolve a spoken YouTube request locally. Network data never becomes a command."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 from xml.etree.ElementTree import ParseError
 
-import requests
 from defusedxml import ElementTree
 
+from . import youtube as yt
 from .basic import YT
 from .core import Clarify, clean
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 YT_NS = "{http://www.youtube.com/xml/schemas/2015}"
-CHANNEL = r"UC[A-Za-z0-9_-]{22}"
-BOOKMARK = re.compile(r"https://(?:www\.)?youtube\.com/channel/(" + CHANNEL + r")/?")
-# https://www.youtube.com/user/pognalishow
-DIMA = "UCwipTluVS2mjuhPtx2WU7eQ"
-ALIASES = {
-    name: DIMA
-    for name in (
-        "димы масленникова",
-        "дима масленников",
-        "дмитрия масленникова",
-        "дмитрий масленников",
-        "димы масленикова",
-        "дима маслеников",
-        "масленникова",
-        "pognalishow",
-        "@pognalishow",
-    )
-}
 UNSURE = "Не удалось подтвердить канал и даты публикации. Видео не открыто."
+NUMBER = r"[1-5]|один|два|три|четыре|пять|первый|второй|третий|четвертый|пятый"
+ANSWERS = re.compile(
+    r"(?:(?:выбери|открой|давай) )?(?:номер )?(" + NUMBER + r")(?: канал| вариант)?"
+)
+
+
+@dataclass(frozen=True)
+class Selection:
+    options: tuple[yt.Channel, ...]
+    playback: str
+    silent: bool
+
+    def followup(self, text):
+        """A bare number is a channel choice only while this question is current."""
+        if m := ANSWERS.fullmatch(clean(text)):
+            return "выбери канал номер " + m[1]
+        return text
 
 
 def publications(data, channel, now=None):
@@ -45,7 +45,7 @@ def publications(data, channel, now=None):
             video = item.findtext(YT_NS + "videoId") or ""
             if (
                 item.findtext(YT_NS + "channelId") != channel
-                or not re.fullmatch("[A-Za-z0-9_-]{11}", video)
+                or not re.fullmatch(yt.VIDEO, video)
                 or video in videos
                 or len(item.findall(ATOM + "published")) != 1
             ):
@@ -63,113 +63,148 @@ def publications(data, channel, now=None):
 
 
 def fetch(channel):
-    if not re.fullmatch(CHANNEL, channel):
+    if not re.fullmatch(yt.CHANNEL, channel):
         raise Clarify(UNSURE)
-    try:
-        with requests.get(
-            "https://www.youtube.com/feeds/videos.xml",
-            params={"channel_id": channel},
-            timeout=(4, 8),
-            stream=True,
-            allow_redirects=False,
-        ) as r:
-            if r.status_code != 200:
-                raise Clarify(UNSURE)
-            data = bytearray()
-            for block in r.iter_content(16384):
-                data.extend(block)
-                if len(data) > 1_000_000:
-                    raise Clarify(UNSURE)
-            return publications(bytes(data), channel)
-    except requests.RequestException:
-        raise Clarify("Лента YouTube недоступна. Видео не открыто.") from None
+    data = yt.read("/feeds/videos.xml", {"channel_id": channel}, limit=1_000_000)
+    return publications(data, channel)
 
 
-def resolve(name, db):
-    ids = {ALIASES[name]} if name in ALIASES else set()
+def explicit(value):
+    return value.startswith("@") or bool(
+        re.match(r"(?:\w+://|(?:[\w-]+\.)*youtube\.com/|youtu\.be/)", value, re.I)
+    )
+
+
+def resolve(name, db, cancelled):
+    """An explicit URL or handle outranks aliases. Aliases outrank public search."""
+    if explicit(name):
+        return [yt.direct(yt.address(name))], True
+    aliases = {}
     for alias, url in db.get("sites", {}).items():
-        if clean(alias) == name and (match := BOOKMARK.fullmatch(url)):
-            ids.add(match[1])
-    if len(ids) != 1:
-        raise Clarify(
-            "Уточните канал. Добавьте закладку с его именем и ссылкой youtube.com/channel/UC…"
+        if clean(alias) == clean(name):
+            try:
+                path = yt.address(url)
+            except Clarify:
+                continue
+            if cancelled():
+                raise InterruptedError()
+            card = yt.direct(path)
+            aliases[card.key] = card
+    if aliases:
+        return list(aliases.values()), len(aliases) == 1
+    return yt.search(name, cancelled)
+
+
+def _show(e, card, playback, silent=False):
+    if e.cancelled():
+        raise InterruptedError()
+    old = e.reference
+    previous = old.video if old.channel == card.key else ""
+    if not playback:
+        e.desktop.site(yt.ORIGIN + "/channel/" + card.key)
+        e.dialogue.set(e.origin, site="youtube", channel=card.key, video=previous)
+        prefix = (
+            "Открыл канал без выбора ролика." if silent else "Открыл канал на YouTube."
         )
-    return ids.pop()
+        return prefix + (" " + card.label if card.title else "")
+    if playback == "previous" and not previous:
+        raise Clarify(
+            "Предыдущий относительно какого ролика? Сначала выберите последний на этом канале."
+        )
+    feed = fetch(card.key)
+    if playback == "previous":
+        position = next((i for i, (_, key) in enumerate(feed) if key == previous), None)
+        feed = feed[position + 1 :] if position is not None else []
+        if not feed:
+            raise Clarify("В ленте нет подтверждённого предыдущего ролика.")
+    # Only skip positively identified unavailable/pending entries. A failed
+    # lookup is not a reason to select an older, unrelated or unverified video.
+    for date, video in feed[:5]:
+        if e.cancelled():
+            raise InterruptedError()
+        if not yt.verify_video(card.key, video):
+            continue
+        if e.cancelled():
+            raise InterruptedError()
+        e.desktop.site(yt.ORIGIN + "/watch?v=" + video)
+        e.dialogue.set(e.origin, site="youtube", channel=card.key, video=video)
+        return "Открыл ролик от " + date.strftime("%d.%m.%Y, %H:%M UTC") + "."
+    raise Clarify("Не удалось найти доступный опубликованный ролик в ленте канала.")
 
 
 def install(e):
-    def channel(m):
+    def request(m):
+        args = m.groupdict()
+        name = (args.get("name") or "").strip(' ,«»"')
         ref = e.reference
-        name = (m["name"] or "").strip(" ,")
-        explicit = m["before"] or m["after"]
+        silent = bool(args.get("silent"))
+        playback = ""
+        if which := args.get("which"):
+            playback = "previous" if clean(which).startswith("пред") else "latest"
+        if not name or clean(name) == "этот":
+            if not ref.channel:
+                raise Clarify("Уточните канал. Какой канал открыть?")
+            return _show(e, yt.Channel(ref.channel, ""), playback, silent)
+        # Invalidate stale identity before a new lookup, even on timeout.
+        e.dialogue.set(e.origin)
         if (
-            not explicit
+            not (args.get("before") or args.get("after") or explicit(name))
             and ref.site != "youtube"
             and e.db.get("video_platform", "youtube") != "youtube"
         ):
             raise Clarify(
                 "На какой площадке открыть канал? Скажите «Открой канал … на YouTube»."
             )
-        if name and name != "этот":
-            # A failed new identity must not fall back to a stale channel later.
-            e.dialogue.set(e.origin)
-            key = resolve(name, e.db)
-        elif not ref.channel:
-            raise Clarify("Какой канал открыть? Назовите канал и площадку.")
-        else:
-            key = ref.channel
+        cards, certain = resolve(name, e.db, e.cancelled)
         if e.cancelled():
             raise InterruptedError()
-        e.desktop.site("https://www.youtube.com/channel/" + key)
-        e.dialogue.set(
-            e.origin,
-            site="youtube",
-            channel=key,
-            video=ref.video if key == ref.channel else "",
-        )
-        return (
-            "Открыл канал на YouTube."
-            if not m["silent"]
-            else "Открыл канал без выбора ролика."
-        )
-
-    def play(m):
-        ref = e.reference
-        if not ref.channel:
-            raise Clarify("Уточните канал. Сначала откройте его по имени.")
-        previous = m["which"].startswith("пред")
-        if previous and not ref.video:
-            raise Clarify(
-                "Предыдущий относительно какого ролика? Сначала выберите последний на этом канале."
+        if not certain:
+            options = tuple(cards[:5])
+            e.dialogue.set(
+                e.origin, site="youtube", selection=Selection(options, playback, silent)
             )
-        feed = fetch(ref.channel)
-        idx = 0
-        if previous:
-            matches = [i for i, (_, v) in enumerate(feed) if v == ref.video]
-            if not matches or matches[0] + 1 >= len(feed):
-                raise Clarify("В ленте нет подтверждённого предыдущего ролика.")
-            idx = matches[0] + 1
-        date, video = feed[idx]
-        if e.cancelled():
-            raise InterruptedError()
-        e.desktop.site("https://www.youtube.com/watch?v=" + video)
-        ref.video = video
-        ref.touch()
-        return "Открыл ролик от " + date.strftime("%d.%m.%Y, %H:%M UTC") + "."
+            lines = [f"{idx}. {card.label}" for idx, card in enumerate(options, 1)]
+            hint = "Какой канал выбрать? Скажите номер или уточните @handle."
+            if playback:
+                hint += " После выбора проверю ролик."
+            raise Clarify(hint + "\n" + "\n".join(lines))
+        if cards[0].key == ref.channel:
+            e.dialogue.set(
+                e.origin, site="youtube", channel=ref.channel, video=ref.video
+            )
+        return _show(e, cards[0], playback, silent)
 
+    def choose(m):
+        ref = e.reference
+        question = ref.selection
+        if not question:
+            raise Clarify("Нет активного выбора канала. Назовите канал ещё раз.")
+        numbers = ("один", "два", "три", "четыре", "пять")
+        order = ("первый", "второй", "третий", "четвертый", "пятый")
+        word = m[1]
+        index = (
+            int(word) - 1
+            if word.isdigit()
+            else (numbers if word in numbers else order).index(word)
+        )
+        if index >= len(question.options):
+            raise Clarify("Такого номера нет. Выберите номер из списка.")
+        ref.selection = None
+        return _show(e, question.options[index], question.playback, question.silent)
+
+    prefix = r"(?:(?P<before>" + YT + r") )?"
+    suffix = r"(?: на (?P<after>" + YT + r"))?"
     e.register(
         "channel",
-        r"(?:открой|зайди на|зайти на|перейди на|найди) (?:(?P<before>"
+        r"(?:открой|зайди на|зайти на|перейди на|найди) "
+        + prefix
+        + r"(?:этот )?канал(?: (?P<name>(?!(?:но |и )?не (?:включай|запускай)|на "
         + YT
-        + r") )?(?:этот )?канал"
-        r"(?: (?P<name>(?!(?:но |и )?не (?:включай|запускай)|на "
-        + YT
-        + r"$).{1,95}?))?(?: на (?P<after>"
-        + YT
-        + r"))?"
-        r"(?P<silent>,? (?:но |и )?не (?:включай|запускай) (?:видео|видя|ролик))?",
-        channel,
-        "Зайди на канал Димы Масленникова",
+        + r"$).{1,300}?))?"
+        + suffix
+        + r"(?P<silent>,? (?:но |и )?не (?:включай|запускай) (?:видео|видя|ролик))?",
+        request,
+        "Зайди на канал Наука",
         remote=False,
     )
     e.register(
@@ -177,8 +212,19 @@ def install(e):
         r"(?:на этом канале )?(?:включи|открой|покажи|запусти) (?:там |на этом канале )?"
         r"(?P<which>последний|новейший|самый свежий|предыдущий|предыдущие|последнее|предыдущее)"
         r"(?: (?:выложенн(?:ый|ое|ой)|опубликованн(?:ый|ое)))?"
-        r"(?: (?:ролик[а]?|видео|выпуск))?(?: (?:там|на этом канале|с этого канала))?",
-        play,
-        "Включи последний выложенный ролик",
+        r"(?: (?:ролик[а]?|видео|выпуск))?(?: (?:там|на этом канале|с этого канала)|"
+        r" (?:с канала|на канале|от канала) "
+        + prefix
+        + r"(?P<name>.{1,300}?))?"
+        + suffix,
+        request,
+        "Включи последний ролик с канала Наука",
+        remote=False,
+    )
+    e.register(
+        "channel_pick",
+        r"(?:(?:выбери|открой) )?канал (?:номер )?(" + NUMBER + r")",
+        choose,
+        "Выбери канал номер два",
         remote=False,
     )

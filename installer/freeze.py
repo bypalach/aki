@@ -21,6 +21,8 @@ args = [
     "--clean",
     "--add-data=aki/phone.html;aki",
     "--collect-all=vosk",
+    "--collect-data=pymorphy3_dicts_ru",
+    "--collect-submodules=pymorphy3.lang.ru",
     "--collect-all=sherpa_onnx",
     "--collect-all=llama_cpp",
     "--collect-all=_sounddevice_data",

@@ -10,7 +10,7 @@ from aki.core import Clarify
 
 QUERY = "Аки, короче, открой-ка мне, ммм, Яндекс, зайди на канал Димы Масленникова и включи последний выложенный ролик"
 VOSK = "аки короче открыл ко мне яндекс зайти на канал дима масленников и включи последний выложенной ролика"
-KEY = channels.DIMA
+KEY = "UC" + "aA" * 11
 CHANNEL = "https://www.youtube.com/channel/" + KEY
 WATCH = "https://www.youtube.com/watch?v="
 DATA = [
@@ -37,6 +37,14 @@ def e(tmp_path, monkeypatch):
     engine = create(Store(tmp_path), desktop=Mock())
     engine.desktop.site.return_value = "ok"
     engine.ai = lambda s: pytest.fail("LLM " + s)
+
+    def results(query, cancelled):
+        if channels.yt.nominative(query) != "дима масленников":
+            raise Clarify("Канал не найден.")
+        return [channels.yt.Channel(KEY, "Дима Масленников")], True
+
+    monkeypatch.setattr(channels.yt, "search", results)
+    monkeypatch.setattr(channels.yt, "verify_video", lambda key, video: True)
     monkeypatch.setattr(
         channels,
         "fetch",
@@ -83,7 +91,9 @@ def test_missing_ambiguous_expired_and_mixed_sources(e, monkeypatch):
     e.db.set(
         "sites", {"дима масленников": "https://www.youtube.com/channel/UC" + "X" * 22}
     )
-    assert "Уточните" in e.run("открой канал Дима Масленников на YouTube")
+    # A user-supplied alias now takes precedence, with no built-in competing identity.
+    assert "Открыл" in e.run("открой канал Дима Масленников на YouTube")
+    assert e.reference.channel == "UC" + "X" * 22
     channels.fetch.assert_not_called()
 
 

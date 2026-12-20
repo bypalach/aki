@@ -326,9 +326,14 @@ class Engine:
         return "\n".join(filter(None, replies))
 
     def single(self, s, source, depth):
+        self.origin = source
+        ref = self.reference
+        if ref.selection is not None:
+            s = ref.selection.followup(s)
         sk, m = self.match(s)
         name = sk.name if sk else "unknown"
-        self.origin = source
+        if name != "channel_pick":
+            ref.selection = None
         self.direct_request = depth == 0
         if self.catalog and name != "apps_choose":
             self.catalog.pending = None
@@ -381,6 +386,8 @@ class Engine:
             if name in (
                 "timer",
                 "send_mail",
+                "channel",
+                "video_by_date",
                 "search",
                 "dictate",
                 "clipwrite",

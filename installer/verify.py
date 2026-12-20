@@ -32,6 +32,12 @@ def verify_package(root):
         or data["FileVersionLS"] != patch << 16
     ):
         raise RuntimeError("File version mismatch")
+    from pymorphy3_dicts_ru import get_path
+
+    for source in Path(get_path()).iterdir():
+        packed = exe.parent / "_internal/pymorphy3_dicts_ru/data" / source.name
+        if source.is_file() and (not packed.is_file() or packed.read_bytes() != source.read_bytes()):
+            raise RuntimeError("Russian dictionary data missing or corrupt: " + source.name)
     for package in (
         "media/control",
         "foundation",
