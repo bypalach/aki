@@ -1,6 +1,7 @@
 """AKI Windows entrypoint and frozen-binary diagnostics."""
 
 import sys, os, traceback, tempfile, multiprocessing
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -208,7 +209,6 @@ def smoke(app, output, models=None):
             raise ValueError("--check-long-wav requires --check-giga")
         archive_options = ("--check-voice-pack", "--check-giga", "--check-gguf")
         if any(flag in sys.argv for flag in archive_options):
-            import time
             from aki.models import GIGA, SPEECH_PACK
 
             for option in archive_options:
