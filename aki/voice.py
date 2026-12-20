@@ -2,33 +2,40 @@
 
 import hashlib, json, os, threading, time, re, wave
 import numpy as np
+from contextlib import ExitStack, contextmanager
+from .audio_status import Issue, InputError, inventory, classify, denied, audio_session
 from .models import CAT, model_root, valid
 from .russian import spoken
 from .offline import package_path
 from .profile import Profile, WESPEAKER_DIM, broadband_noise
 
 
-def devices():
+def devices(*, refresh=False):
     import sounddevice as sd
 
-    return [
-        (i, d["name"], d["max_input_channels"], d["max_output_channels"])
-        for i, d in enumerate(sd.query_devices())
-    ]
+    return inventory(sd, refresh)
 
 
 def selected_device(db, sd, direction):
     """Fail closed if a hotplug changed the meaning of a stored PortAudio index."""
+    if direction == "input" and denied():
+        raise InputError(Issue.DENIED)
     index = db.get(direction)
     expected = db.get(direction + "_name")
     try:
         data = sd.query_devices(index, direction)
     except Exception as exc:
-        what = "микрофон" if direction == "input" else "выход звука"
+        if direction == "input":
+            raise InputError(classify(exc, Issue.MISSING)) from exc
+        what = "выход звука"
         raise ValueError(
             f"Не найден {what}. Выберите устройство в разделе «Голос» и проверьте параметры звука Windows."
         ) from exc
+    if direction == "input" and data.get("max_input_channels", 1) == 0:
+        raise InputError(Issue.MISSING)
     if index is not None and expected and data["name"] != expected:
+        if direction == "input":
+            raise InputError(Issue.CHANGED)
         raise ValueError(
             "Устройство изменилось. Выберите его заново в разделе «Голос»."
         )
@@ -50,10 +57,33 @@ def microphone(sd, device, rate, block):
                 blocksize=block,
             )
         except Exception as exc:
-            if channels == 2:
-                raise ValueError(
-                    "Windows не открыла микрофон. Разрешите доступ для классических приложений, закройте программы с монопольным доступом и выберите другой вход в разделе «Голос»."
-                ) from exc
+            issue = classify(exc)
+            if channels == 2 or issue in (Issue.MISSING, Issue.DENIED):
+                raise InputError(issue) from exc
+
+
+@contextmanager
+def input_stream(sd, device, rate, block=None):
+    with ExitStack() as stack:
+        try:
+            stream = (
+                microphone(sd, device, rate, block)
+                if block
+                else sd.InputStream(
+                    device=device, samplerate=rate, channels=1, dtype="int16"
+                )
+            )
+            opened = stack.enter_context(stream)
+        except Exception as exc:
+            raise InputError(classify(exc)) from exc
+        yield opened
+
+
+def read_input(stream, block):
+    try:
+        return stream.read(block)
+    except Exception as exc:
+        raise InputError(classify(exc)) from exc
 
 
 def mono(data):
@@ -335,6 +365,7 @@ class Voice:
             return self.rec.decode(x, legacy=True)
         return self.rec.decode(x)
 
+    @audio_session()
     def listen(self, mode):
         try:
             import sounddevice as sd
@@ -344,7 +375,7 @@ class Voice:
                 return
             device, rate = selected_device(self.db, sd, "input")
             block = round(rate * 512 / 16000)
-            with microphone(sd, device, rate, block) as stream:
+            with input_stream(sd, device, rate, block) as stream:
                 self.notify("mic", mode)
                 if mode == "level":
                     return self.check_input(stream, rate, block)
@@ -353,7 +384,7 @@ class Voice:
                 while not self.cancel.is_set():
                     if mode != "continuous" and time.monotonic() > until:
                         raise ValueError("Не услышал речь.")
-                    x, overflow = stream.read(block)
+                    x, overflow = read_input(stream, block)
                     speaking = (
                         self.playing.is_set()
                         or time.monotonic() - self.last_speech < 0.4
@@ -398,8 +429,12 @@ class Voice:
                             self.heard("once" if once else mode, audio, result)
                         if mode != "continuous":
                             break
+        except InputError as e:
+            if not self.cancel.is_set():
+                self.notify("mic_issue", e.issue)
         except Exception as e:
-            self.notify("error", f"Микрофон • {e}")
+            if not self.cancel.is_set():
+                self.notify("error", f"Микрофон • {e}")
         finally:
             self.notify("mic", "off")
 
@@ -409,7 +444,7 @@ class Voice:
             if self.cancel.is_set():
                 self.notify("input_check", "Проверка остановлена.")
                 return
-            data, overflow = stream.read(block)
+            data, overflow = read_input(stream, block)
             if overflow:
                 continue
             x = mono(data)
@@ -482,6 +517,7 @@ class Voice:
         self.stop()
         ticket = self.epoch
 
+        @audio_session()
         def worker():
             with self.speech_lock:
                 if ticket != self.epoch:
@@ -572,6 +608,7 @@ class Voice:
         finally:
             pythoncom.CoUninitialize()
 
+    @audio_session()
     def record(self, seconds):
         """Explicit, time-limited recording. Capture and recognition cannot run together."""
         import sounddevice as sd
@@ -595,9 +632,7 @@ class Voice:
                 raise ValueError("Микрофон отключён.")
             device, rate = selected_device(self.db, sd, "input")
             with (
-                sd.InputStream(
-                    device=device, samplerate=rate, channels=1, dtype="int16"
-                ) as stream,
+                input_stream(sd, device, rate) as stream,
                 wave.open(str(path), "wb") as out,
             ):
                 self.notify("mic", "record")
@@ -605,10 +640,13 @@ class Voice:
                 for i in range(seconds * 20):
                     if self.cancel.is_set():
                         break
-                    data, _ = stream.read(rate // 20)
+                    data, _ = read_input(stream, rate // 20)
                     out.writeframesraw(data.astype("<i2").tobytes())
                     self.meter(spectrum(data[:, 0] / 32768))
             return "Запись сохранена • " + path.name
+        except InputError as e:
+            self.notify("mic_issue", e.issue)
+            raise
         finally:
             self.capture = None
             self.notify("mic", "off")

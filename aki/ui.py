@@ -36,6 +36,8 @@ from .core import clean, activate
 from .storage import Store, SECRET
 from .basic import safe_url, number
 from .voice import Voice, devices
+from . import audio_status
+from .audio_status import Issue
 from .profile import DEFAULT_THRESHOLD
 from .hardware import discover, MODES, detailed
 from .models import (
@@ -180,6 +182,12 @@ class Window(QMainWindow):
         self.engine.mute = self.hard_mute
         self.engine.capture_screen = self.capture_screen
         self.microphone = "off"
+        self.input_issue = None
+        self.mic_snapshot = ("off", None)
+        self.audio_stamp = None
+        self.audio_refreshing = False
+        self.audio_pending = False
+        self.next_audio_check = 0
         self.probe_pending = False
         self.audio = []
         self.hardware = {}
@@ -777,7 +785,20 @@ class Window(QMainWindow):
             self.input_meter.setValue(value)
         elif key == "input_check":
             self.input_info.setText(value)
+        elif key == "mic_issue":
+            if self.input_issue != value:
+                self.input_issue = value
+                self.input_info.setText(value.hint)
+                self.error(value.hint)
         elif key == "mic":
+            if value != "off":
+                if self.input_issue and self.notice.text() == self.input_issue.hint:
+                    self.notice.hide()
+                self.input_issue = None
+            snapshot = (value, self.input_issue)
+            if self.mic_snapshot == snapshot:
+                return
+            self.mic_snapshot = snapshot
             self.microphone = value
             self.level_button.setEnabled(value == "off")
             self.probe_button.setEnabled(value == "off")
@@ -789,10 +810,12 @@ class Window(QMainWindow):
                     "Проверка завершена без результата. Попробуйте ещё раз."
                 )
             self.floating.mic = value
+            self.floating.mic_issue = self.input_issue
             self.floating.update()
             off = value == "off"
             self.mic_status.setText(
-                "●  Микрофон выключен"
+                "●  "
+                + (self.input_issue.title if self.input_issue else "Микрофон выключен")
                 if off
                 else "●  Подключаю микрофон"
                 if value == "starting"
@@ -816,7 +839,8 @@ class Window(QMainWindow):
                 self.tray.setIcon(self.windowIcon() if off else icon(6, "#eb96b2", 48))
             if off:
                 self.levels([0] * 32)
-            if not self.busy:
+                self.input_meter.setValue(0)
+            if not self.busy and not self.input_issue:
                 self.set_state("Ожидание")
         elif key == "probe":
             self.probe_pending = False
@@ -1559,6 +1583,8 @@ class Window(QMainWindow):
         index = combo.currentData()
         self.db.set(key + "_name", combo.currentText() if index is not None else "")
         self.db.set(key, index)
+        if key == "input":
+            self.sync_input()
 
     def detected(self, data):
         self.hardware, audio = data
@@ -1568,11 +1594,46 @@ class Window(QMainWindow):
         self.info.setText("\n".join(f"{k}   •   {v}" for k, v in self.hardware.items()))
         if self.db.get("mode") is None:
             self.mode.setCurrentText(self.hardware["Рекомендация"])
-        if not self.audio and audio:
+        if not self.audio and not self.audio_refreshing:
             self.set_audio(audio)
 
     def refresh_audio(self):
-        self.job(devices, self.set_audio, lambda _: self.set_audio([]))
+        if self.audio_refreshing:
+            self.audio_pending = True
+            return
+        self.audio_refreshing = True
+        self.audio_pending = False
+
+        def update(audio):
+            self.audio_refreshing = False
+            if audio is None:
+                self.audio_pending = True
+            else:
+                self.set_audio(audio)
+
+        self.job(lambda: devices(refresh=True), update, lambda _: update([]))
+
+    def check_audio_changes(self):
+        stamp = audio_status.system_snapshot()
+        if stamp is None:
+            return
+        changed = self.audio_stamp is not None and self.audio_stamp != stamp
+        self.audio_stamp = stamp
+        if changed:
+            self.audio_pending = True
+            if stamp[0] and self.microphone != "off":
+                self.voice.mute()
+                self.event_received("mic_issue", Issue.DENIED)
+            elif not stamp[1] and self.microphone != "off":
+                self.voice.mute()
+                self.event_received("mic_issue", Issue.MISSING)
+        if (
+            self.audio_pending
+            and not self.audio_refreshing
+            and self.microphone == "off"
+            and not self.voice.playing.is_set()
+        ):
+            self.refresh_audio()
 
     def set_audio(self, audio):
         self.audio = audio
@@ -1594,19 +1655,34 @@ class Window(QMainWindow):
                 c.model().item(index).setEnabled(False)
             c.setCurrentIndex(max(0, index))
             c.blockSignals(False)
-        if self.microphone == "off":
-            if not any(a[2] for a in self.audio):
-                self.input_info.setText(
-                    "Нет доступных входов. Проверьте подключение и разрешите доступ к микрофону для классических приложений в Windows. Затем обновите устройства или перезапустите AKI."
-                )
-            elif self.inputs.currentText().startswith("Недоступно"):
-                self.input_info.setText(
-                    "Сохранённый вход недоступен. Выберите микрофон заново."
-                )
-            else:
-                self.input_info.setText(
-                    "Проверка микрофона работает без моделей и голосового профиля. Звук не сохраняется."
-                )
+        self.sync_input()
+
+    def sync_input(self):
+        if self.microphone != "off":
+            return
+        old = self.input_issue
+        if audio_status.denied():
+            self.input_issue = Issue.DENIED
+        elif not any(a[2] for a in self.audio):
+            self.input_issue = Issue.MISSING
+        elif self.inputs.currentText().startswith("Недоступно"):
+            self.input_issue = Issue.CHANGED
+        else:
+            self.input_issue = None
+        if old and old != self.input_issue and self.notice.text() == old.hint:
+            self.notice.hide()
+        text = (
+            self.input_issue.hint
+            if self.input_issue
+            else (
+                "Микрофон доступен. Нажмите «Говорить», чтобы начать."
+                if old
+                else "Проверка микрофона работает без моделей и голосового профиля. Звук не сохраняется."
+            )
+        )
+        if self.input_info.text() != text:
+            self.input_info.setText(text)
+        self.event_received("mic", "off")
 
     def frame_rate(self):
         eco = self.db.get("mode") == MODES[0] or self.last_game
@@ -2070,6 +2146,9 @@ class Window(QMainWindow):
         self.job(transfer, finished, fail)
 
     def tick(self):
+        if os.name == "nt" and time.monotonic() >= self.next_audio_check:
+            self.next_audio_check = time.monotonic() + 3
+            self.check_audio_changes()
         self.phone_heartbeat()
         self.clock.setText(datetime.now().strftime("%H:%M"))
         from .productivity import quiet

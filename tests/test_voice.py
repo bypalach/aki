@@ -1,5 +1,6 @@
 import numpy as np
 from aki.voice import resample, spectrum, Voice
+from aki.audio_status import Issue
 from aki.storage import Store
 
 
@@ -56,7 +57,7 @@ def test_disconnect_during_capture(tmp_path, monkeypatch):
     v = Voice(Store(tmp_path), lambda *x: events.append(x), None, None)
     v.listen("continuous")
     assert events[0] == ("mic", "continuous")
-    assert events[1][0] == "error" and "disconnected" in events[1][1]
+    assert events[1] == ("mic_issue", Issue.MISSING)
     assert events[-1] == ("mic", "off")
 
 
@@ -131,7 +132,7 @@ def test_changed_device_does_not_capture(tmp_path, monkeypatch):
     v = Voice(db, lambda *x: events.append(x), None, None)
     v.listen("continuous")
     assert not sd.InputStream.called
-    assert "Устройство изменилось" in events[0][1]
+    assert events[0] == ("mic_issue", Issue.CHANGED)
 
 
 def test_hard_mute_blocks_record(tmp_path, monkeypatch):

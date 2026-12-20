@@ -146,6 +146,7 @@ class Core(QWidget):
         self.timer.timeout.connect(self.update)
         self.timer.setInterval(33)
         self.mic = "off"
+        self.mic_issue = None
         self.setMinimumSize(110, 110) if mini else self.setMinimumSize(120, 42)
 
     def showEvent(self, event):
@@ -262,7 +263,9 @@ class Core(QWidget):
         p.drawText(
             QRectF(0, h * 0.78, w, h * 0.13),
             Qt.AlignCenter,
-            "Микр. выкл."
+            ("Нет доступа" if self.mic_issue.name == "DENIED" else "Нет входа")
+            if self.mic == "off" and self.mic_issue
+            else "Микр. выкл."
             if self.mic == "off"
             else "Запись"
             if self.mic == "record"
