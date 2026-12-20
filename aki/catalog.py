@@ -141,7 +141,8 @@ class Catalog:
     def resolve(self, name):
         if self.items is None:
             self.refresh()
-        keys = names_for(name)
+        uncertain = name == "де с карты" and self.e.origin == "voice"
+        keys = names_for("discord" if uncertain else name)
         exact, possible = [], []
         for item in self.items:
             label = clean(item.label)
@@ -154,7 +155,7 @@ class Catalog:
                 for k in keys
             ):
                 possible.append(item)
-        if len(exact) == 1:
+        if len(exact) == 1 and not uncertain:
             return self.launch(exact[0])
         matches = exact or possible
         if not matches:
@@ -223,6 +224,7 @@ class Catalog:
             if self.e.cancelled():
                 raise InterruptedError()
             os.startfile(path)
+        self.e.dialogue.set(self.e.origin, app=item.label)
         return "Запущено • " + item.label
 
 

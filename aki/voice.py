@@ -118,7 +118,7 @@ def vad(root):
         raise ValueError("Проверьте Silero VAD в разделе моделей.")
     c = so.VadModelConfig()
     c.silero_vad.model = str(p)
-    c.silero_vad.min_silence_duration = 0.65
+    c.silero_vad.min_silence_duration = 0.95
     c.silero_vad.max_speech_duration = 14
     c.sample_rate = 16000
     return so.VoiceActivityDetector(c, buffer_size_in_seconds=25)

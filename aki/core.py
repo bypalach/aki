@@ -5,11 +5,21 @@ from datetime import datetime
 import re, threading, time
 from .storage import SECRET
 from .conversation import Conversation
+from .dialogue import Dialogue, spoken_request
 
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
 
 
-CHAIN_VOICE = {"app", "youtube", "media", "sound", "volume", "brightness"}
+CHAIN_VOICE = {
+    "channel",
+    "video_by_date",
+    "app",
+    "youtube",
+    "media",
+    "sound",
+    "volume",
+    "brightness",
+}
 CHAIN = CHAIN_VOICE | {
     "window",
     "power",
@@ -27,8 +37,8 @@ CHAIN = CHAIN_VOICE | {
     "scenario",
 }
 BOUNDARY = re.compile(
-    r"(?P<join>,\s*(?:и )?| и (?:затем )?| потом | затем )(?=(?:открой|запусти|сделай|поставь|закрой|выключи|включи|найди|установи|перезагрузи|зайди|покажи|скажи|запиши|напомни|добавь|прочитай|отправь|напечатай|посчитай|усни)\b)"
-    r"|(?P<gap> )(?=(?:открой|запусти|сделай|поставь|установи)\b)",
+    r"(?P<join>,\s*(?:и )?| и (?:затем )?| потом | затем )(?=(?:открой|запусти|сделай|поставь|закрой|выключи|включи|найди|установи|перезагрузи|зайди|зайти|покажи|скажи|запиши|напомни|добавь|прочитай|отправь|напечатай|посчитай|усни)\b)"
+    r"|(?P<gap> )(?=(?:зайти на канал|зайди на канал|включи последний|открой|запусти|сделай|поставь|установи)\b)",
     re.I,
 )
 
@@ -68,7 +78,7 @@ class Engine:
         self.cancel = threading.Event()
         self._permit = None
         self.sleeping = False
-        self.context = ""
+        self.dialogue = Dialogue()
         self.origin = "local"
         self.last_ok = False
         self.catalog = None
@@ -159,10 +169,20 @@ class Engine:
             prepare,
         )
 
+    @property
+    def reference(self):
+        return self.dialogue.get(self.origin)
+
+    @property
+    def context(self):
+        return self.reference.site
+
+    @context.setter
+    def context(self, site):
+        self.dialogue.set(self.origin, site=site)
+
     def match(self, s):
-        s = clean(activate(s, True))
-        s = re.sub(r"^(?:теперь |пожалуйста[, ]+|можешь |давай )+", "", s)
-        s = re.sub(r"[, ]+пожалуйста$", "", s)
+        s = clean(spoken_request(activate(s, True)))
         # The generic app launcher also matches "включи …". Named skills
         # registered later (in particular the consent-gated recorder) take priority.
         fallback = None, None
@@ -182,6 +202,7 @@ class Engine:
         """
         if source == "model":
             return [text]
+        text = spoken_request(activate(text, True))
         parts = []
         start = 0
         for boundary in BOUNDARY.finditer(text):
@@ -190,9 +211,13 @@ class Engine:
                 continue
             piece = text[start : boundary.start()]
             intent, _ = self.match(piece)
-            if implicit and (not intent or intent.name not in CHAIN_VOICE):
+            if intent and intent.name.startswith(("place_", "browser_", "desk_")):
+                intent_name = "app"
+            else:
+                intent_name = intent.name if intent else ""
+            if implicit and intent_name not in CHAIN_VOICE:
                 continue
-            if not intent or intent.name not in CHAIN:
+            if intent_name not in CHAIN:
                 break
             parts.append(piece)
             if len(parts) >= 10:
@@ -261,6 +286,15 @@ class Engine:
         s = activate(s, True)
         if self.sleeping and clean(s) not in ("проснись", "пробудись"):
             return ""
+        if source in ("voice", "local"):
+            s = spoken_request(s)
+            if source == "voice":
+                s = re.sub(
+                    r"^открыл ко мне яндекс(?= зайти на канал )",
+                    "открой яндекс",
+                    s,
+                    flags=re.I,
+                )
         parts = self.split_sequence(s, source)
         if len(parts) > 10:
             return "Слишком много действий."
@@ -276,11 +310,15 @@ class Engine:
             if not self.last_ok and index + 1 < len(parts):
                 # Independent, self-contained requests may still complete. Never
                 # continue a failed chain into navigation or a foreground action.
-                rest = (self.match(x)[0] for x in parts[index+1:])
-                if all(sk and sk.name in {"time", "date", "status", "volume", "sound"}
-                       for sk in rest):
+                rest = (self.match(x)[0] for x in parts[index + 1 :])
+                if all(
+                    sk and sk.name in {"time", "date", "status", "volume", "sound"}
+                    for sk in rest
+                ):
                     continue
-                replies.append(f"Остановлено на шаге {index+1}. Остальные действия пропущены.")
+                replies.append(
+                    f"Остановлено на шаге {index + 1}. Остальные действия пропущены."
+                )
                 break
         return "\n".join(filter(None, replies))
 
@@ -293,6 +331,11 @@ class Engine:
         status = "отказ"
         try:
             if not sk:
+                if re.match(
+                    r"^(?:но )?не (?:откр|включ|закр|выключ|запус|став|удал|переключ|перезагру|нажим|переход)",
+                    clean(spoken_request(s)),
+                ):
+                    return "Действие не выполняю."
                 if source in ("local", "voice") and not depth and self.ai:
                     self.state("Обработка")
                     result = self.ai(s)
@@ -322,6 +365,7 @@ class Engine:
             if name in (
                 "timer",
                 "send_mail",
+                "search",
                 "dictate",
                 "clipwrite",
                 "remember",

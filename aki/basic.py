@@ -4,7 +4,7 @@ from urllib.parse import quote_plus, urlsplit
 import re
 from .windows import Desktop, MEDIA, KEYS, ALIASES, APPS
 from .hardware import status, detailed
-from .core import clean
+from .core import clean, Clarify
 
 SITES = {
     "ютуб": "https://www.youtube.com/",
@@ -153,8 +153,10 @@ def install(e, d=None):
     reg("youtube", OPEN + YT, lambda m: go(SITES["ютуб"], "youtube"), "Открой YouTube")
 
     def search(m):
-        kind = m[1] or ""
-        if m[2] in (
+        kind = clean(m[1] or "")
+        if re.fullmatch(r"(?:видео )?на " + YT, clean(m[2])):
+            raise Clarify("Какое видео найти на YouTube? Назовите тему.")
+        if clean(m[2]) in (
             "информацию",
             "информацию о",
             "там",
@@ -163,7 +165,18 @@ def install(e, d=None):
             "в интернете",
         ):
             return "Что найти? Назовите тему после слова «найди»."
+        if kind == "там" and not e.context:
+            raise Clarify("Где искать? Уточните сайт.")
+        if not kind and (video := re.fullmatch(r"видео (.+) на " + YT, m[2], re.I)):
+            return go(
+                "https://www.youtube.com/results?search_query=" + quote_plus(video[1]),
+                "youtube",
+            )
         q = quote_plus(m[2])
+        if kind == "там" and e.context == "яндекс":
+            return go("https://yandex.ru/search/?text=" + q, "яндекс")
+        if kind == "там" and e.context not in ("youtube", "browser", "гугл"):
+            raise Clarify("Для этого сайта поиск не настроен. Назовите площадку.")
         if kind == "там" and e.context == "youtube" or re.search(YT, kind):
             return go("https://www.youtube.com/results?search_query=" + q, "youtube")
         return go(
@@ -201,9 +214,10 @@ def install(e, d=None):
                     name = clean(v[1])
                     break
         if name in SITES:
-            return go(SITES[name])
+            result = go(SITES[name], name)
+            return "Открыл Яндекс." if name == "яндекс" else result
         if name in e.db.get("sites", {}):
-            return go(safe_url(e.db.get("sites")[name]))
+            return go(safe_url(e.db.get("sites")[name]), name)
         if name == "браузер":
             for _, fact, *_ in e.db.rows("memory"):
                 if v := re.fullmatch("(?:мой )?любимый браузер (.+)", fact.lower()):
@@ -222,8 +236,7 @@ def install(e, d=None):
             res = e.catalog.resolve(name)
         else:
             res = d.app(name)
-        if m[1] == "браузер":
-            e.context = "browser"
+        e.dialogue.set(e.origin, app=name, site="browser" if m[1] == "браузер" else "")
         return res
 
     reg("app", OPEN + r"(.{1,90})", app, "Открой браузер")

@@ -1,0 +1,63 @@
+"""Short, source-scoped references. No persistence, transcript or LLM."""
+
+from dataclasses import dataclass
+import re
+import time
+
+PREFIX = re.compile(
+    r"^(?:а теперь|теперь|ну|короче|м{2,}|пожалуйста|можешь|давай)[, ]+", re.I
+)
+OPENING = re.compile(r"^(открой|покажи|запусти|зайди|перейди)(?:[- ]ка)?[, ]+", re.I)
+PAUSE = re.compile(r"^(?:мне|пожалуйста|м{2,}|ну|короче)[, ]+", re.I)
+DATA = re.compile(
+    r"^(?:найди|поищи|загугли|ищи|напечатай|введи текст|запиши|скопируй в буфер|запомни|прочитай|отправь) ",
+    re.I,
+)
+
+
+def spoken_request(text):
+    """Remove discourse markers only before an imperative or its opening target."""
+    text = " ".join(text.split())
+    rest = text
+    while m := PREFIX.match(rest):
+        rest = rest[m.end() :]
+    if not rest:
+        return text
+    if m := OPENING.match(rest):
+        tail = rest[m.end() :]
+        while gap := PAUSE.match(tail):
+            tail = tail[gap.end() :]
+        rest = m[1] + " " + tail
+    if not DATA.match(rest):
+        rest = re.sub(r"[, ]+пожалуйста$", "", rest, flags=re.I)
+    return rest
+
+
+@dataclass
+class Reference:
+    site: str = ""
+    app: str = ""
+    channel: str = ""
+    video: str = ""
+    window: tuple = ()
+    expires: float = 0
+
+    def touch(self):
+        self.expires = time.monotonic() + 120
+
+
+class Dialogue:
+    def __init__(self):
+        self.refs = {}
+
+    def get(self, source):
+        ref = self.refs.get(source)
+        if not ref or ref.expires <= time.monotonic():
+            ref = self.refs[source] = Reference()
+            ref.touch()
+        return ref
+
+    def set(self, source, **kwargs):
+        ref = self.refs[source] = Reference(**kwargs)
+        ref.touch()
+        return ref

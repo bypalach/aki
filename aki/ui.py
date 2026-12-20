@@ -2275,6 +2275,8 @@ class Window(QMainWindow):
             11, "Запускать вместе с Windows", "autorun", False, after=self.set_autorun
         )
         self.autorun.setEnabled(os.name == "nt")
+        self.pref(11, "Видеоплощадка по умолчанию", "video_platform", "youtube",
+                  {"youtube": "YouTube", "ask": "Уточнять"})
         self.pref(11, "Город для погоды", "city", "Москва")
         self.pref(11, "Звуковой сигнал уведомлений", "chime", True)
         self.pref(11, "Предупреждать за 5 минут до события", "warning", False)

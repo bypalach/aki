@@ -12,6 +12,7 @@ from . import (
     mail,
     places,
     catalog,
+    channels,
 )
 from .intelligence import Brain
 from .scenarios import Scenarios
@@ -23,6 +24,7 @@ def create(db, confirm=lambda *_: False, desktop=None, plugins=()):
     for plugin in (
         places,
         catalog,
+        channels,
         control,
         vision,
         files,
