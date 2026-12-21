@@ -1,6 +1,7 @@
 """Measure wake, verification and intent separately. No user audio, networking or actions."""
 
 from argparse import ArgumentParser
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ import numpy as np
 
 from aki.assistant import create
 from aki.core import activate
-from aki.profile import Profile, references, sample_vectors
+from aki.profile import Profile, VoiceError, references, sample_vectors
 from aki.storage import Store
 from aki.voice import Voice, resample, vad
 
@@ -80,6 +81,7 @@ def evaluate(models, voices):
             )
 
         results = []
+        rejected = Counter()
         for speaker in voices:
             db.set("speaker", speaker)
             refs = [sample_vectors(say(text, enrollment=True)) for text in ENROLLMENT]
@@ -93,7 +95,8 @@ def evaluate(models, voices):
                 wake = bool(activate(result.get("text", "")))
                 try:
                     authorized = profile.authorize(result)
-                except ValueError:
+                except VoiceError as exc:
+                    rejected[exc.code] += 1
                     authorized = ""
                 skill = engine.match(authorized)[0] if authorized else None
                 match = bool(skill and skill.name == expected)
@@ -134,6 +137,7 @@ def evaluate(models, voices):
                     "of",
                     sum(r[4] for r in rows),
                 )
+        print("Authorization rejections", dict(rejected))
         assert not any(not r[1] and r[3] for r in results), (
             "A control reached authorization"
         )
