@@ -16,6 +16,9 @@ def encode(image):
 
 
 def describe(e, uri, *, max_tokens=450):
+    from .llm_runtime import check_cpu
+
+    check_cpu()
     from llama_cpp import Llama
     from llama_cpp.llama_chat_format import Qwen25VLChatHandler
 

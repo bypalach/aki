@@ -49,16 +49,26 @@ INSTRUCTIONS = {
     "AI_SPAWN": "Не запустился отдельный процесс llama.cpp. Проверьте разрешение на запуск AKI.exe и восстановите установку.",
     "AI_STDIO": "Не удалось открыть служебные потоки llama.cpp. Перезапустите AKI из полной установки.",
     "AI_CONTEXT": "Не удалось создать контекст модели. Включите экономичный режим или выберите Qwen3 1.7B.",
-    "AI_CPU": "Процессор не поддерживает инструкцию движка. Нужна совместимая сборка llama.cpp для этого процессора.",
+    "AI_CPU": "Недоступна инструкция процессора для llama.cpp. Для чата и зрения в этой сборке Windows нужен AVX2. Проверьте поддержку AVX2 процессором и виртуальной машиной. Локальные команды доступны без Qwen.",
     "AI_LOAD": "SHA-256 GGUF совпадает, но llama.cpp не сообщила причину отказа. Попробуйте экономичный режим и сохраните диагностику в журнале.",
     "AI_EXIT": CRASH,
     "AI_FAILED": "Ошибка генерации llama.cpp. Выгрузите модель из памяти и повторите короткий запрос.",
 }
 
 
+def check_cpu():
+    """Keep the packaged AVX2 library out of unsupported Windows processes."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        # Windows 11 PF_AVX2_INSTRUCTIONS_AVAILABLE. This queries the OS
+        # feature mask, including restrictions imposed by a virtual machine.
+        if not ctypes.windll.kernel32.IsProcessorFeaturePresent(40):
+            raise ModelError(INSTRUCTIONS["AI_CPU"], "AI_CPU")
+
+
 def native_reason(text):
     text = text.lower()
     for code, markers in (
+        ("AI_CPU", ("illegal instruction", "0xc000001d")),
         (
             "AI_RAM",
             (
@@ -118,6 +128,8 @@ def native_reason(text):
 def failure(exc, phase, native=None):
     code = native or native_reason(str(exc))
     win = getattr(exc, "winerror", None)
+    if code == "AI_CPU" or win in (0xC000001D, -1073741795):
+        return ModelError(INSTRUCTIONS["AI_CPU"], "AI_CPU")
     if (
         isinstance(exc, MemoryError)
         or win in (8, 14, 1455)
@@ -210,6 +222,7 @@ def _worker(pipe, path, sha, options):
             raise ModelError(INSTRUCTIONS["AI_FORMAT"], "AI_FORMAT")
         phase = "import"
         pipe.send(("status", "AI_CHECKED"))
+        check_cpu()
         import llama_cpp
 
         phase = "load"

@@ -120,9 +120,15 @@ jobs:
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
           $Py = (Resolve-Path .\.venv-build\Scripts\python.exe).Path
           $Compiler = (Resolve-Path .\build\Inno\ISCC.exe).Path
-          # 0.1.9 adds a Russian dictionary. All dependencies of the baseline must still match.
+          # The same llama-cpp-python version is compiled for AVX2 in both
+          # builds. The legacy requirement used a CPU-specific binary wheel.
+          $Old = Get-Content .\baseline\requirements-win311.txt
+          if (-not ($Old -match '^llama-cpp-python @ .*0\.3\.38.*whl#sha256=8c6a06b7128cd9dff06e9c3d918e6a7a7f95b39554a1bec12e84537df9a4bdf4$')) { throw 'Unexpected baseline engine' }
+          $Engine = Get-Content .\requirements-win311.txt | Where-Object { $_ -match '^llama-cpp-python @ .*0\.3\.38\.tar\.gz#' }
+          if (-not $Engine) { throw 'Expected the same engine version' }
+          $Old = $Old | ForEach-Object { if ($_ -match '^llama-cpp-python @ ') { $Engine } else { $_ } }
           $Current = Get-Content .\requirements-win311.txt | Where-Object { $_ -notmatch '^(pymorphy3(-dicts-ru)?|dawg2-python)==' }
-          if (Compare-Object (Get-Content .\baseline\requirements-win311.txt) $Current) { throw 'Baseline dependencies differ' }
+          if (Compare-Object $Old $Current) { throw 'Baseline dependencies differ' }
           Push-Location baseline
           try {
               & $Py installer/icon.py

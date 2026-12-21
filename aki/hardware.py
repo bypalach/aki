@@ -1,6 +1,6 @@
 """Best-effort hardware discovery, safe on CPU-only hosts."""
 
-import os, platform, shutil, subprocess, time, re
+import os, platform, shutil, subprocess, sys, time, re
 from .windows_info import query
 from pathlib import Path
 import psutil
@@ -46,16 +46,21 @@ def discover(root):
                 f"{d['Name']} (~{(d['AdapterRAM'] or 0) / GB:.1f} ГБ WMI)"
                 for d in inventory["gpu"]
             )
-    try:
-        from llama_cpp import llama_supports_gpu_offload
+    # Packaged Windows builds are CPU-only. Never run the native engine
+    # in the main process merely to display hardware information.
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        summary["Выгрузка слоёв на GPU"] = "Недоступна в этой сборке"
+    else:
+        try:
+            from llama_cpp import llama_supports_gpu_offload
 
-        summary["Выгрузка слоёв на GPU"] = (
-            "Поддерживается"
-            if llama_supports_gpu_offload()
-            else "Недоступна в этой сборке"
-        )
-    except Exception:
-        summary["Выгрузка слоёв на GPU"] = "Нет данных"
+            summary["Выгрузка слоёв на GPU"] = (
+                "Поддерживается"
+                if llama_supports_gpu_offload()
+                else "Недоступна в этой сборке"
+            )
+        except Exception:
+            summary["Выгрузка слоёв на GPU"] = "Нет данных"
     gpu = nvidia()
     if gpu:
         summary["Видео"] = gpu

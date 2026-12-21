@@ -15,7 +15,11 @@ Invoke-Checked $Python @("-c","import sys,struct;assert sys.version_info[:2]==(3
 Invoke-Checked $Python @("-m","venv",".venv-build")
 $Py = Join-Path $Root ".venv-build\Scripts\python.exe"
 Invoke-Checked $Py @("-m","pip","install","--upgrade","pip")
-Invoke-Checked $Py @("-m","pip","install","-r","requirements-win311.txt")
+# Keep the CPU target independent of the builder. Do not reuse a locally
+# cached native wheel for the pinned llama.cpp source distribution.
+if (-not $env:CMAKE_BUILD_PARALLEL_LEVEL) { $env:CMAKE_BUILD_PARALLEL_LEVEL = "4" }
+Invoke-Checked $Py @("-m","pip","install","--no-cache-dir","-r","requirements-win311.txt")
+Invoke-Checked $Py @("-m","installer.check_cpu")
 if ($env:RUNNER_ENVIRONMENT -eq "github-hosted" -and -not $env:AKI_BROWSER) {
     $env:AKI_BROWSER = Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"
     if (-not (Test-Path -LiteralPath $env:AKI_BROWSER)) { throw "Chrome missing on runner" }
