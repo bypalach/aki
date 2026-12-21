@@ -43,6 +43,10 @@ STEPS = {
     "ASR": "Речь выделена. Распознавание",
     "ASR_EMPTY": "Слова не распознаны. Произнесите фразу разборчиво",
     "ASR_FAIL": "Ошибка распознавания. Проверьте голосовые модели",
+    "GIGA_CHECK": "Повторное распознавание команды через GigaAM v4",
+    "GIGA_FAIL": "GigaAM v4 недоступна. Проверьте модель. Использую Vosk",
+    "GIGA_PROPOSAL": "Проверьте предложенную команду на ПК",
+    "GIGA_MATCH": "Команда уточнена двумя распознавателями",
     "NAME": "Имя распознано",
     "NO_NAME": "Имя не распознано. Скажите «Аки, который час?» одной фразой",
     "WAIT": "Имя распознано. Жду одну команду в течение 6 секунд",
@@ -102,18 +106,133 @@ def line(code):
     return f"[{code}] {STEPS[code]}"
 
 
-def lines(db):
+def _entries(db):
     for _, code, _, stamp in db.rows("diagnostic"):
         if code in STEPS:
             try:
                 stamp = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
             except (TypeError, ValueError):
                 continue
-            yield f"{stamp}  {line(code)}"
+            yield stamp, code
+
+
+def lines(db):
+    for stamp, code in _entries(db):
+        yield f"{stamp}  {line(code)}"
+
+
+# Export only known booleans. The snapshot describes the time of export,
+# which may differ from the settings in use when a command failed.
+_FLAGS = (
+    ("hard_mute", False, "Запрет автозахвата"),
+    ("listen_start", False, "Фоновое прослушивание при запуске"),
+    ("free", False, "Обращение без имени"),
+    ("okay", False, "Принимать «окей» за имя"),
+    ("verify", True, "Проверка владельца"),
+    ("command_giga", False, "GigaAM для команд"),
+    ("voice_log", False, "Журнал текста обращений"),
+)
+
+
+def _settings(db):
+    for key, default, label in _FLAGS:
+        try:
+            value = db.get(key, default)
+        except (ValueError, TypeError, RecursionError):
+            value = None
+        state = "да" if value is True else "нет" if value is False else "неизвестно"
+        yield f"{label} · {state}"
+
+
+def _components(db):
+    from .models import GIGA, local_directory, valid
+
+    # model_root() logs an event on an inaccessible directory. Export is
+    # read-only and must not substitute the default location in that case.
+    try:
+        selected = db.get("model_directory", "")
+        root = db.root / "models"
+        if selected != "":
+            if not isinstance(selected, str):
+                raise ValueError
+            root = local_directory(selected)
+            if root.name != "AKI-models" or not root.is_dir():
+                raise ValueError
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return "Речевые модели · проверьте выбранную папку"
+    names = ("Речь RU", "Silero VAD", "Диктор", "Диктор Vosk", GIGA)
+    present = [name for name in names if valid(root, name)]
+    return "Найдены по размеру файлов · " + (
+        ", ".join(present) or "нет речевых моделей"
+    )
+
+
+_TIPS = {
+    "DENIED": "В Windows разрешите доступ к микрофону для классических приложений.",
+    "MISSING": "Подключите микрофон и обновите список устройств в «Голосе».",
+    "CHANGED": "Выберите микрофон заново и проверьте уровень входа.",
+    "UNAVAILABLE": "Закройте программы с монопольным доступом к микрофону.",
+    "PACK": "В «Моделях ИИ» проверьте голосовой набор.",
+    "SILENCE": "Проверьте аппаратную кнопку отключения и уровень входа.",
+    "NO_SPEECH": "Повторите команду ближе к микрофону.",
+    "ASR_EMPTY": "Повторите через «Говорить» в тихом помещении.",
+    "ASR_FAIL": "В «Моделях ИИ» проверьте распознавание и Silero VAD.",
+    "NO_NAME": "Для проверки команды без имени используйте «Говорить».",
+    "GIGA_FAIL": "Проверьте GigaAM v4 в «Моделях ИИ». До восстановления доступен Vosk.",
+    "EXPIRED": "После имени произнесите команду в течение шести секунд.",
+    "PROFILE": "Проверьте учётную запись Windows и доступ к профилю в «Голосе».",
+    "SHORT": "Произнесите более длинную команду одной фразой.",
+    "MISMATCH": "Проверьте вход и нажмите «Проверить голос» в тишине.",
+    "UNCLEAR": "Повторите команду без фоновой музыки.",
+    "CLARIFY": "Проверьте формулировку в разделе «Голосовые команды».",
+    "LOCAL_FAIL": "Повторите команду с клавиатуры и проверьте сообщение исполнителя.",
+}
+
+
+def _voice_tip(history):
+    """Local and keyboard requests share end codes. Only consider voice attempts."""
+    voice = False
+    problem = None
+    for stamp, code in history:
+        if code == "START":
+            voice, problem = False, None
+        elif code in ("VOICE", "KEYS"):
+            voice = code == "VOICE"
+        elif code in ("DONE", "LOCAL_FAIL", "CLARIFY", "CANCEL"):
+            if voice and code != "CANCEL":
+                if code != "DONE":
+                    problem = (stamp, code)
+                elif not problem or problem[1] != "GIGA_FAIL":
+                    problem = None
+            voice = False
+        elif code in _TIPS:
+            problem = (stamp, code)
+        elif problem and (
+            (code == "SIGNAL" and problem[1] == "SILENCE")
+            or (code in ("GIGA_MATCH", "GIGA_PROPOSAL") and problem[1] == "GIGA_FAIL")
+        ):
+            problem = None
+    if problem:
+        stamp, code = problem
+        yield f"Последнее затруднение с голосом · {stamp} · {code}"
+        yield _TIPS[code]
 
 
 def report(db):
     system = platform.system()
     os_name = system if system in ("Windows", "Linux", "Darwin") else "Другая ОС"
     heading = f"AKI {__version__} · {os_name} · местное время"
-    return "\n".join([heading, *reversed(list(lines(db))), ""])
+    history = list(reversed(list(_entries(db))))
+    return "\n".join(
+        [
+            heading,
+            "На момент экспорта",
+            *_settings(db),
+            _components(db),
+            "",
+            *_voice_tip(history),
+            "Ход обработки",
+            *(f"{stamp}  {line(code)}" for stamp, code in history),
+            "",
+        ]
+    )

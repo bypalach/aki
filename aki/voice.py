@@ -393,6 +393,7 @@ class Voice:
         self.manual_until = 0
 
     def stop(self):
+        self.manual_until = 0
         self.epoch += 1
 
     def mute(self):
@@ -403,7 +404,6 @@ class Voice:
         if self.capture and self.capture.is_alive():
             raise ValueError("Сначала остановите микрофон.")
         self.stop()
-        self.manual_until = 0
         self.cancel = threading.Event()
         self.capture = threading.Thread(target=self.listen, args=(mode,), daemon=True)
         self.capture.start()
@@ -460,37 +460,52 @@ class Voice:
                 start = time.monotonic()
                 until = start + 18
                 follow_until = 0
-                follow_epoch = None
+                command_input = mode in ("once", "continuous")
+                segment_epoch = self.epoch
                 signal = False
                 quiet = False
                 blocks = 0
                 overlap = False
                 while not self.cancel.is_set():
                     now = time.monotonic()
-                    if follow_until and (
-                        now >= follow_until or follow_epoch != self.epoch
-                    ):
-                        follow_until = 0
+                    # A hotkey starts a new request. Discard any earlier VAD
+                    # state and audio queued by the driver during decoding.
+                    changed = command_input and segment_epoch != self.epoch
+                    if changed or (follow_until and now >= follow_until):
+                        segment_epoch = self.epoch
                         detector.reset()
-                        self.notify("voice_step", "EXPIRED")
+                        if follow_until:
+                            follow_until = 0
+                            self.notify("voice_step", "EXPIRED")
                         if mode == "once":
                             break
+                        if changed and now < self.manual_until:
+                            queued = getattr(stream, "read_available", 0)
+                            if type(queued) is int and queued > 0:
+                                read_input(stream, queued)
+                                continue
                     if mode != "continuous" and now > until:
                         raise VoiceError(
                             "NO_SPEECH" if signal else "SILENCE",
                             "Не услышал речь. Проверьте выбранный микрофон и уровень сигнала.",
                         )
                     x, overflow = read_input(stream, block)
+                    if command_input and segment_epoch != self.epoch:
+                        continue
                     speaking = (
                         self.playing.is_set()
                         or time.monotonic() - self.last_speech < 0.4
                     )
                     if overflow or speaking != overlap:
+                        detector.reset()
+                        overlap = speaking
+                        if overflow:
+                            self.manual_until = 0
                         if follow_until:
                             self.notify("voice_step", "EXPIRED")
                             follow_until = 0
-                        detector.reset()
-                        overlap = speaking
+                            if mode == "once":
+                                break
                         continue
                     if speaking and mode != "continuous":
                         continue
@@ -515,9 +530,14 @@ class Voice:
                             break
                         if not speaking and mode in ("once", "continuous", "probe"):
                             self.notify("voice_step", "ASR")
+                        # Capture which manual grant applied to this segment.
+                        # A shortcut pressed during ASR belongs to the next one.
+                        deadline = self.manual_until
                         result = self.recognize(audio, mode)
                         if self.cancel.is_set():
                             break
+                        if command_input and segment_epoch != self.epoch:
+                            continue
                         # Playback can start after VAD, while recognition runs.
                         # Data-only captures must keep their original destination.
                         if mode in ("once", "continuous") and (
@@ -535,13 +555,11 @@ class Voice:
                         elif not self.cancel.is_set():
                             once = (
                                 mode == "continuous"
-                                and time.monotonic() < self.manual_until
+                                and time.monotonic() < deadline
                             )
-                            self.manual_until = 0
-                            if follow_until and (
-                                time.monotonic() >= follow_until
-                                or follow_epoch != self.epoch
-                            ):
+                            if self.manual_until == deadline:
+                                self.manual_until = 0
+                            if follow_until and time.monotonic() >= follow_until:
                                 self.notify("voice_step", "EXPIRED")
                                 follow_until = 0
                                 if mode == "once":
@@ -559,7 +577,6 @@ class Voice:
                                 "continuous",
                                 "once",
                             ):
-                                follow_epoch = self.epoch
                                 follow_until = time.monotonic() + FOLLOWUP_SECONDS
                                 until = follow_until
                                 continue

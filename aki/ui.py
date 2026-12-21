@@ -41,6 +41,7 @@ from . import audio_status
 from .audio_status import Issue
 from .profile import DEFAULT_THRESHOLD, VoiceError
 from .voice_log import log_command
+from .command_speech import review, still_matches
 from .hardware import discover, MODES, detailed
 from .models import (
     CAT,
@@ -215,6 +216,7 @@ class Window(QMainWindow):
         self.stopped_turn = -1
         self.live_span = None
         self.quitting = False
+        self.voice_offer = None
         self.tray = None
         self.nav = []
         self.pages = []
@@ -619,6 +621,7 @@ class Window(QMainWindow):
 
     def stop_work(self):
         diag.trace(self.db, "STOP")
+        self.dismiss_offer()
         self.transcripts.stop()
         self.stopped_turn = self.turn
         self.engine.cancel.set()
@@ -815,11 +818,14 @@ class Window(QMainWindow):
             self.error("Завершите текущую запись перед фоновым прослушиванием.")
 
     def set_any_voice(self, enabled):
+        self.cancel_review()
         self.db.set("verify", not enabled)
         self.match_bar.reset()
         self.voice_step("ANY" if enabled else "OWNER")
 
     def voice_step(self, code):
+        if code == "MIC_OFF":
+            self.dismiss_offer()
         if code not in diag.STEPS:
             return
         if code in (
@@ -897,6 +903,7 @@ class Window(QMainWindow):
                     self.voice_step("MIC_OFF")
             self.microphone = value
             self.any_voice.setEnabled(value == "off")
+            self.command_giga.setEnabled(value == "off")
             self.inputs.setEnabled(value == "off")
             self.background_button.setEnabled(value in ("off", "continuous"))
             self.background_button.setText(
@@ -980,9 +987,118 @@ class Window(QMainWindow):
         elif key == "state":
             self.set_state(value)
 
+    def dismiss_offer(self):
+        if self.voice_offer is not None:
+            self.voice_offer.reject()
+
+    def cancel_review(self):
+        self.voice.stop()
+        self.dismiss_offer()
+
+    def offer_command(self, proposal, current):
+        if self.busy or self.voice_offer is not None:
+            self.voice_step("BUSY")
+            return
+        self.restore()
+        box = self.voice_offer = QMessageBox(self)
+        box.setWindowTitle("Уточнение голосовой команды")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"Имеется в виду «{proposal.command}»?")
+        box.setInformativeText(
+            "Вариант GigaAM v4. Через 20 секунд предложение будет отменено."
+        )
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("Передать AKI")
+        box.button(QMessageBox.No).setText("Отменить")
+
+        def finished(answer):
+            self.voice_offer = None
+            box.deleteLater()
+            if (
+                answer == QMessageBox.Yes
+                and current()
+                and not self.busy
+                and not self.engine.sleeping
+                and self.db.get("command_giga", False)
+                and still_matches(self.engine, proposal)
+            ):
+                # Re-enter normal permission checks, including local confirmation.
+                self.submit(proposal.command, "voice")
+
+        box.finished.connect(finished)
+        self.voice_step("GIGA_PROPOSAL")
+        QTimer.singleShot(20000, box, box.reject)
+        box.open()
+
     def heard(self, mode, x, result):
         ticket = self.voice.cancel
+        epoch = self.voice.epoch
         addressed = False
+
+        def current():
+            return (
+                not self.quitting
+                and ticket is self.voice.cancel
+                and not ticket.is_set()
+                and epoch == self.voice.epoch
+                and not self.db.get("hard_mute", False)
+            )
+
+        def route(command, uncertain=False):
+            def finish(proposal):
+                if not current():
+                    return
+                if proposal and not self.engine.sleeping:
+                    self.offer_command(proposal, current)
+                elif uncertain:
+                    self.voice_step("UNCLEAR")
+                    self.error(diag.STEPS["UNCLEAR"])
+                else:
+                    self.submit(command, "voice")
+
+            if (
+                not addressed
+                or x is None
+                or self.engine.sleeping
+                or not self.db.get("command_giga", False)
+            ):
+                self.bus.post.emit(lambda: finish(None))
+                return
+
+            def step(code):
+                if current():
+                    self.bus.event.emit("voice_step", code)
+
+            def read():
+                rec = self.transcripts.rec
+                if not current():
+                    raise InterruptedError()
+                if not rec.lock.acquire(blocking=False):
+                    step("BUSY")
+                    return ""
+                try:
+                    return rec.text(x, cancel=ticket)
+                finally:
+                    rec.lock.release()
+
+            def check():
+                try:
+                    return review(
+                        self.engine,
+                        command,
+                        uncertain=uncertain,
+                        named=named,
+                        read=read,
+                        step=step,
+                    )
+                except InterruptedError:
+                    return None
+                except Exception:
+                    step("GIGA_FAIL")
+                    return None
+
+            self.job(check, finish)
 
         def journal(state):
             if (
@@ -1048,6 +1164,12 @@ class Window(QMainWindow):
                 self.bus.event.emit(
                     "voice_step", "VERIFIED" if self.db.get("verify", True) else "ANY"
                 )
+                if mode == "interrupt":
+                    # Stop playback immediately after verification. A queued
+                    # stop would also invalidate the next utterance.
+                    if current() and clean(cmd) == "замолчи":
+                        self.voice.stop()
+                    return
                 if mode in ("once", "continuous", "followup"):
                     cmd = result.get("discord_command") or cmd
                 now = time.monotonic()
@@ -1060,15 +1182,7 @@ class Window(QMainWindow):
                     return
                 self.recent_voice = (cmd, now)
                 journal("manual" if mode == "once" else "command")
-                self.bus.post.emit(
-                    lambda: (
-                        self.submit(cmd, "voice")
-                        if ticket is self.voice.cancel
-                        and not ticket.is_set()
-                        and not self.db.get("hard_mute", False)
-                        else None
-                    )
-                )
+                route(cmd)
             else:
                 self.bus.event.emit(
                     "voice_step", "SLEEP" if self.engine.sleeping else "NO_NAME"
@@ -1076,6 +1190,14 @@ class Window(QMainWindow):
         except VoiceError as e:
             if e.code == "UNCLEAR":
                 journal("confidence")
+                # Only authorize() can reach this branch with addressed=True,
+                # after the existing owner gate. An isolated wake never qualifies.
+                if addressed and self.db.get("command_giga", False):
+                    self.bus.event.emit(
+                        "voice_step", "VERIFIED" if self.db.get("verify", True) else "ANY"
+                    )
+                    route(activate(text, True), uncertain=True)
+                    return
             self.bus.event.emit("voice_step", e.code)
             self.bus.event.emit("error", str(e))
         except Exception as e:
@@ -1402,7 +1524,7 @@ class Window(QMainWindow):
             )
         )
         self.export_info = label(
-            "До 500 последних шагов. В файл не входят фразы, звук, профиль, пути и названия устройств.",
+            "До 500 шагов, режимы голоса и наличие моделей. Без фраз, звука, профиля, путей и имён устройств.",
             "muted",
             True,
         )
@@ -1629,6 +1751,18 @@ class Window(QMainWindow):
                 True,
             )
         )
+        self.command_giga = self.pref(
+            6,
+            "Перепроверять неясные команды через GigaAM v4",
+            "command_giga",
+            False,
+            after=self.cancel_review,
+        )
+        l.addWidget(label(
+            "Установите GigaAM v4 в «Моделях ИИ». Vosk по-прежнему распознаёт имя и команды. "
+            "Для спорных фраз AKI предложит уточнение на ПК. Без модели остаётся Vosk.",
+            "muted", True,
+        ))
         self.listen_start = self.pref(
             6, "Слушать в фоне при запуске AKI", "listen_start", False
         )
@@ -2120,7 +2254,7 @@ class Window(QMainWindow):
         self.progress.setValue(0)
         l.addWidget(self.progress)
         model_labels = {
-            GIGA: "GigaAM v4 • диктовка и WAV",
+            GIGA: "GigaAM v4 • команды, диктовка и WAV",
             "Диктор": "Диктор • WeSpeaker",
             "Диктор Vosk": "Диктор Vosk • старые профили",
         }
@@ -2167,7 +2301,7 @@ class Window(QMainWindow):
         l.addWidget(button("Выгрузить из памяти", lambda: self.job(unload)))
         l.addWidget(
             label(
-                "В «Диалогах» нажмите «Диктовать». Голосовые команды по-прежнему проверяются через Vosk и профиль диктора.",
+                "В «Диалогах» нажмите «Диктовать». Перепроверка команд GigaAM включается отдельно в разделе «Голос».",
                 "muted",
                 True,
             )

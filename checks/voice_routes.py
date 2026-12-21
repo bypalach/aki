@@ -26,9 +26,9 @@ def blocks(data):
         yield silence, False
 
 
-def verify(root):
+def verify(root, review=False):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from aki.ui import Window
 
@@ -41,6 +41,7 @@ def verify(root):
         v = w.voice
         v.root = v.rec.root = root
         v.builtin = root / "v4_ru.pt"
+        w.transcripts.rec.root = root
         detector = vad(root)
 
         def say(text):
@@ -119,10 +120,43 @@ def verify(root):
                     assert "MIC_OFF" in codes and "INPUT_END" in codes
             task.assert_called_once_with("Taskmgr.exe")
             w.engine.desktop.app.assert_called_once_with("блокнот")
+            if review:
+                # Use a separately enrolled synthetic voice with a known Vosk
+                # mishearing. Keep real ASR, speaker gate, Qt and dispatcher.
+                db.set("speaker", "baya")
+                pair = references([reference(text) for text in ENROLLMENT])
+                data = say("Аки, открой ви пи эн")
+                stream.read.side_effect = blocks(data)
+                db.remove("diagnostic")
+                w.command_giga.click()
+                w.background_button.click()
+                end = time.monotonic() + 30
+                try:
+                    while time.monotonic() < end:
+                        app.processEvents()
+                        if w.voice_offer:
+                            assert w.turn == len(trials)
+                            assert task.call_count == 1
+                            assert "vpn" in w.voice_offer.text().lower()
+                            w.voice_offer.button(QMessageBox.Yes).click()
+                        if w.turn == len(trials) + 1 and not w.busy:
+                            break
+                        time.sleep(0.005)
+                finally:
+                    w.hard_mute()
+                    if v.capture:
+                        v.capture.join(5)
+                    app.processEvents()
+                codes = [row[1] for row in reversed(db.rows("diagnostic"))]
+                print("Qt review", *codes, flush=True)
+                assert {"VERIFIED", "GIGA_CHECK", "GIGA_PROPOSAL", "DONE"} <= set(codes)
+                task.assert_called_with("network-vpn")
+                assert task.call_count == 2
+                w.engine.desktop.app.assert_called_once_with("блокнот")
             w.engine.ai.load.assert_not_called()
         w.close()
         print("PASS synthetic Silero, VAD, Vosk, WeSpeaker, Qt. No live microphone.")
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    verify(Path(sys.argv[1]), "--review" in sys.argv[2:])
