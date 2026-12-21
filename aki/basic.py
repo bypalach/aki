@@ -196,6 +196,16 @@ def install(e, d=None):
     )
 
     def app(m):
+        # Well-formed video requests already matched video_by_date. Do not
+        # treat a misheard channel name as an application or a custom site.
+        if e.origin == "voice" and re.match(
+            r"^(?:последний|последнее|предыдущий|предыдущее|новейший|самый свежий) "
+            r"(?:ролик|видео|выпуск) ",
+            m[1],
+        ):
+            raise Clarify(
+                "Уточните канал. Например, «Включи последний ролик с канала Наука»."
+            )
         name = re.sub(r"^(браузер|блокнот|калькулятор)(?:а|ы|ов|ом)$", r"\1", m[1])
         if name in (
             "любимую программу",

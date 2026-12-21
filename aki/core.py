@@ -6,7 +6,7 @@ import re, threading, time
 from .storage import SECRET
 from .conversation import Conversation
 from .diagnostics import trace
-from .dialogue import Dialogue, spoken_request, voice_video_request
+from .dialogue import Dialogue, spoken_request, voice_part
 
 WAKE = re.compile(r"^(?:(?:эй|слушай)[, !]+)?(?:аки|aki|а ки|акки)(?:[ ,.!?]+|$)", re.I)
 
@@ -253,7 +253,7 @@ class Engine:
             start = boundary.end()
         parts.append(text[start:])
         if source == "voice":
-            return [voice_video_request(part) for part in parts]
+            return [voice_part(part) for part in parts]
         return parts
 
     def cancelled(self):

@@ -85,6 +85,20 @@ _VIDEO_HEADER = re.compile(
 )
 
 
+# Full, single voice commands only. Do not substitute inside a search,
+# a channel title, an app argument, a note or an explicit negation.
+_VOICE_MENUS = {
+    "открой панель эмоции": "открой панель эмодзи",
+    "открой панелью эмоции": "открой панель эмодзи",
+    "открой быстро и настройки": "открой быстрые настройки",
+}
+
+
+def voice_part(text):
+    """Normalize a complete spoken step after the engine identifies its scope."""
+    return _VOICE_MENUS.get(text.lower().strip(" ,.!?")) or voice_video_request(text)
+
+
 def voice_video_request(text):
     """Repair a speech-only command prefix. Never correct search, dictation or a title."""
     match = _VIDEO_HEADER.match(text)
