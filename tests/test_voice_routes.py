@@ -137,6 +137,40 @@ def test_talk_button_and_wake_pause(window, qtbot, monkeypatch, single):
     assert w.db.get("threshold", DEFAULT_THRESHOLD) == 68
 
 
+@pytest.mark.parametrize(
+    ("duration", "owner", "expected"),
+    [(7, 0, "DONE"), (7, 1, "MISMATCH"), (18, 0, "ASR_TIMEOUT")],
+)
+def test_slow_command_after_wake_in_main_window(
+    window, qtbot, monkeypatch, duration, owner, expected
+):
+    w = window
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    w.engine.ai.load = Mock(side_effect=AssertionError("Unexpected Qwen"))
+
+    def decode(*args, **kwargs):
+        nonlocal now
+        if w.voice.rec.decode.call_count == 1:
+            return phrase("аки", frames=21)
+        now += duration
+        return phrase("который час", owner=owner)
+
+    fake_input(w, monkeypatch, decode)
+    w.voice.start = lambda mode: w.voice.listen(mode)
+    w.mic_button.click()
+    qtbot.waitUntil(lambda: f"[{expected}]" in diagnostics.report(w.db) and not w.busy)
+    report = diagnostics.report(w.db)
+    assert "[WAIT]" in report and "[EXPIRED]" not in report
+    assert w.voice.rec.decode.call_count == 2
+    if expected == "DONE":
+        assert w.turn == 1 and ":" in w.reply.text()
+        assert "[CLOCK]" in report and "[VERIFIED]" in report
+    else:
+        assert not w.turn and "[CLOCK]" not in report
+    w.engine.ai.load.assert_not_called()
+
+
 def test_continuous_wake_cannot_authorize_another_speaker_or_two_commands(
     window, monkeypatch, qtbot
 ):

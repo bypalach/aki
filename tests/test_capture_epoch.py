@@ -148,3 +148,62 @@ def test_speech_interrupt_still_works(capture):
     voice.recognize = Mock(return_value={"text": "аки замолчи"})
     voice.listen("continuous")
     assert deliveries == [("interrupt", "аки замолчи")]
+
+
+@pytest.mark.parametrize("mode", ["once", "continuous"])
+@pytest.mark.parametrize(
+    ("received", "decode_seconds", "outcome"),
+    [(4, 7, "followup"), (6, 0, "EXPIRED"), (7, 1, "EXPIRED"), (3, 17, "ASR_TIMEOUT")],
+)
+def test_followup_budget_measures_audio_separately_from_decode(
+    capture, monkeypatch, mode, received, decode_seconds, outcome
+):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+
+    def read(_):
+        nonlocal now
+        if stream.read.call_count == 2:
+            now += received
+        if stream.read.call_count > 2:
+            raise OSError("end")
+        return BLOCK
+
+    def decode(*_):
+        nonlocal now
+        if not deliveries:
+            return {"text": "аки"}
+        now += decode_seconds
+        return {"text": "который час"}
+
+    stream.read.side_effect = read
+    voice.recognize = Mock(side_effect=decode)
+    voice.listen(mode)
+    if outcome == "followup":
+        assert deliveries == [(mode, "аки"), ("followup", "который час")]
+    else:
+        assert deliveries == [(mode, "аки")]
+        assert call("voice_step", outcome) in voice.notify.call_args_list
+        if outcome == "EXPIRED":
+            assert voice.recognize.call_count == 1
+
+
+@pytest.mark.parametrize("cancel", ["stop", "mute"])
+def test_slow_followup_still_respects_stop_and_mute(capture, monkeypatch, cancel):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    stream.read.side_effect = [BLOCK, BLOCK, OSError("end")]
+
+    def decode(*_):
+        nonlocal now
+        if not deliveries:
+            return {"text": "аки"}
+        now += 7
+        getattr(voice, cancel)()
+        return {"text": "который час"}
+
+    voice.recognize = decode
+    voice.listen("continuous")
+    assert deliveries == [("continuous", "аки")]

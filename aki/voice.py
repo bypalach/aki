@@ -426,6 +426,7 @@ class Recognizer:
 
 
 FOLLOWUP_SECONDS = 6
+REQUEST_SECONDS = 18
 
 
 class Voice:
@@ -511,7 +512,7 @@ class Voice:
                 if mode == "level":
                     return self.check_input(stream, rate, block)
                 start = time.monotonic()
-                until = start + 18
+                until = start + REQUEST_SECONDS
                 follow_until = 0
                 command_input = mode in ("once", "continuous")
                 segment_epoch = self.epoch
@@ -581,6 +582,12 @@ class Voice:
                         detector.pop()
                         if self.cancel.is_set():
                             break
+                        # The six seconds are for the completed VAD segment,
+                        # not for the CPU time spent decoding it. A blocked
+                        # driver may return its last block after the deadline.
+                        if follow_until and time.monotonic() >= follow_until:
+                            # The loop head expires the wake and resets VAD.
+                            continue
                         if not speaking and mode in ("once", "continuous", "probe"):
                             self.notify("voice_step", "ASR")
                         # Capture which manual grant applied to this segment.
@@ -609,8 +616,10 @@ class Voice:
                             once = mode == "continuous" and time.monotonic() < deadline
                             if self.manual_until == deadline:
                                 self.manual_until = 0
-                            if follow_until and time.monotonic() >= follow_until:
-                                self.notify("voice_step", "EXPIRED")
+                            # Keep the total response bounded by the ordinary
+                            # single-request budget even if the decoder stalls.
+                            if follow_until and time.monotonic() >= until:
+                                self.notify("voice_step", "ASR_TIMEOUT")
                                 follow_until = 0
                                 if mode == "once":
                                     break
@@ -627,8 +636,9 @@ class Voice:
                                 "continuous",
                                 "once",
                             ):
-                                follow_until = time.monotonic() + FOLLOWUP_SECONDS
-                                until = follow_until
+                                invited = time.monotonic()
+                                follow_until = invited + FOLLOWUP_SECONDS
+                                until = invited + REQUEST_SECONDS
                                 continue
                         if mode != "continuous":
                             break
