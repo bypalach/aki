@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if __name__ == '__main__' and not __package__:
+if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(ROOT))
 DIST = ROOT / "dist"
 DOCS = ("README.md", "PROGRESS.md", "CHANGELOG.md", "HANDOFF.md", "PROMPT-RU.txt")
@@ -36,7 +36,14 @@ SOURCE = (
 
 
 def documents():
-    return (*DOCS, "docs/*.md", "docs/*.png", "docs/*.pdf", "examples/*.json")
+    return (
+        *DOCS,
+        "docs/*.md",
+        "docs/*.png",
+        "docs/*.pdf",
+        "docs/*.tsv",
+        "examples/*.json",
+    )
 
 
 def items(root, patterns):

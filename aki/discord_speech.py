@@ -23,7 +23,9 @@ def _match(model, pcm, prefix):
     if prefix:
         grammar.append("не")
     grammar.append("[unk]")
-    decoder = vosk.KaldiRecognizer(model, 16000, json.dumps(grammar, ensure_ascii=False))
+    decoder = vosk.KaldiRecognizer(
+        model, 16000, json.dumps(grammar, ensure_ascii=False)
+    )
     decoder.SetWords(True)
     decoder.AcceptWaveform(pcm)
     data = json.loads(decoder.FinalResult())
@@ -40,7 +42,7 @@ def discord_command(model, result, pcm):
     """Return a candidate for the regular command router, never grant activation.
 
     Preserve the first-pass transcript, confidence and speaker data. Require
-    agreement on both the full phrase and the time-aligned name alone.
+    agreement on both the instruction and the time-aligned name alone.
     """
     try:
         text = result["text"]
@@ -51,12 +53,29 @@ def discord_command(model, result, pcm):
         if [w["word"] for w in words] != text.split():
             return ""
         prefix = heard["prefix"]
-        first = words[len(prefix.split())]
-        start = round(first["start"] * 16000)
-        end = round(words[-1]["end"] * 16000)
+        # Never reuse samples from the wake word or verb as evidence for
+        # the app. Verify every boundary, including multi-word targets.
+        start = round(words[len(prefix.split())]["start"] * 16000)
+        end = 0
+        for word in words:
+            left = round(word["start"] * 16000)
+            right = round(word["end"] * 16000)
+            if not end <= left < right:
+                return ""
+            end = right
         if not 0 < start < end <= len(pcm) // 2 or not 3200 <= end - start <= 24000:
             return ""
-        if _match(model, pcm, prefix + " ") and _match(
+        instruction = pcm
+        # In a named window switch the extra wake syllables distort the
+        # long "переключись на" grammar. Decode the verb and target together
+        # with 50 ms of onset context. Wake and owner verification still use
+        # the original full recording. Switching always needs confirmation.
+        if heard["action"] == "переключись на" and prefix != heard["action"]:
+            verb = words[len(prefix.split()) - 2]
+            onset = max(0, round(verb["start"] * 16000) - 800)
+            instruction = pcm[2 * onset :]
+            prefix = heard["action"]
+        if _match(model, instruction, prefix + " ") and _match(
             model, pcm[2 * start : 2 * end], ""
         ):
             return heard["action"] + " дискорд"

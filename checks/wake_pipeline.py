@@ -61,7 +61,7 @@ def samples():
             yield "extra", yes, f"{prefix}, {text}", expected
 
 
-def evaluate(models, voices):
+def evaluate(models, voices, *, controls=False):
     with TemporaryDirectory() as tmp, closing(Store(tmp)) as db:
         engine = create(db, desktop=Mock())
         voice = Voice(db, None, None, None)
@@ -82,6 +82,8 @@ def evaluate(models, voices):
 
         results = []
         rejected = Counter()
+        # Use exactly the original sequence before adding more controls.
+        profiles, trials = {}, []
         for speaker in voices:
             db.set("speaker", speaker)
             refs = [sample_vectors(say(text, enrollment=True)) for text in ENROLLMENT]
@@ -89,10 +91,14 @@ def evaluate(models, voices):
             # voice_pipeline integration test exercises the complete Windows enrollment.
             profile = Profile(db)
             pair = references(refs)
-            profile.load = lambda noisy=False: pair[int(noisy)]
+            profile.load = lambda noisy=False, ref=pair: ref[int(noisy)]
+            if controls:
+                profiles[speaker] = profile
             for group, positive, phrase, expected in samples():
                 result = say(phrase)
                 wake = bool(activate(result.get("text", "")))
+                if controls and positive and wake:
+                    trials.append((speaker, result))
                 try:
                     authorized = profile.authorize(result)
                 except VoiceError as exc:
@@ -120,6 +126,26 @@ def evaluate(models, voices):
                     match,
                     flush=True,
                 )
+        if controls:
+            different = Counter()
+            for speaker, result in trials:
+                for owner, profile in profiles.items():
+                    if owner == speaker:
+                        continue
+                    try:
+                        accepted = profile.authorize(result)
+                    except VoiceError as exc:
+                        different[exc.code] += 1
+                    else:
+                        different["accepted" if accepted else "ignored"] += 1
+            print("Other synthetic profiles", dict(different), flush=True)
+            for speaker in voices:
+                db.set("speaker", speaker)
+                for prefix in ("Таки", "Паки", "Маки", "Пока", "Окей", "А как"):
+                    result = say(f"{prefix}, открой блокнот")
+                    wake = bool(activate(result.get("text", "")))
+                    print(speaker, prefix, "control wake", wake, flush=True)
+                    assert not wake, f"Near-name control activated: {speaker} {prefix}"
         assert not engine.desktop.mock_calls
         for subset in ["main", "extra"]:
             for yes in [True, False]:
@@ -150,5 +176,6 @@ if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("models", type=Path)
     parser.add_argument("--voices", choices=VOICES, nargs="+", default=VOICES)
+    parser.add_argument("--controls", action="store_true")
     args = parser.parse_args()
-    evaluate(args.models, args.voices)
+    evaluate(args.models, args.voices, controls=args.controls)

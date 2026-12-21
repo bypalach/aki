@@ -76,7 +76,7 @@ def header(page, title, subtitle):
     txt(
         W - 40,
         38,
-        "WINDOWS 11   /   x64     •     0.1.12   БЕТА",
+        "WINDOWS 11   /   x64     •     0.1.13   БЕТА",
         9,
         "bold",
         "#d9dbe2",

@@ -158,3 +158,17 @@ def test_recheck_cannot_activate_or_bypass_speaker_and_keeps_original_journal(
     finally:
         window.quit()
         db.close()
+
+
+@pytest.mark.parametrize("votes", [(True, True), (False,), (True, False)])
+def test_named_switch_needs_both_verb_with_target_and_isolated_app(monkeypatch, votes):
+    data = result("эй аки переключись на дисконт")
+    original = deepcopy(data)
+    match = Mock(side_effect=votes)
+    monkeypatch.setattr(ds, "_match", match)
+    expected = "переключись на дискорд" if all(votes) else ""
+    assert ds.discord_command(None, data, PCM) == expected
+    assert data == original
+    assert match.call_args_list[0].args == (None, PCM[11200:], "переключись на ")
+    if votes[0]:
+        assert match.call_args_list[1].args == (None, PCM[25600:32000], "")

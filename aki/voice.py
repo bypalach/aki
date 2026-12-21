@@ -277,6 +277,12 @@ class Recognizer:
             index and target["word"] == "маки"
         ):
             return
+        if target["word"] in ("оки", "окей"):
+            score = self.aligned_name(pcm, target)
+            if score:
+                target.update(word="аки", conf=score)
+                result["text"] = " ".join(z["word"] for z in words)
+                return
         import vosk
 
         # "Окей" and [unk] must compete with the wake word in both windows.
@@ -305,6 +311,53 @@ class Recognizer:
                 return
             if short_end >= onset + 14000:
                 return
+
+    def aligned_name(self, pcm, target):
+        """Resolve a disputed first word without feeding the command into the decoder."""
+        import vosk
+
+        start, end = target.get("start"), target.get("end")
+        if start is None or end is None or not 0 <= start < end <= len(pcm) / 32000:
+            return 0
+        begin = max(0, round((start - 0.09) * 16000))
+        # Even 50 ms of the next word can change the decision. Keep the aligned
+        # speech and flush with silence instead. Both decodes must agree, with
+        # "окей" and unknown speech allowed in each grammar.
+        clip = pcm[2 * begin : 2 * round(end * 16000)] + bytes(3600)
+        score = 1.0
+        for lead, grammar in (
+            (
+                3200,
+                [
+                    "аки",
+                    "окей",
+                    "маки",
+                    "таки",
+                    "паки",
+                    "а как",
+                    "какие",
+                    "пока",
+                    "[unk]",
+                ],
+            ),
+            (0, ["аки", "эй аки", "слушай аки", "окей", "[unk]"]),
+        ):
+            wake = vosk.KaldiRecognizer(
+                self.model, 16000, json.dumps(grammar, ensure_ascii=False)
+            )
+            wake.SetWords(True)
+            wake.AcceptWaveform(bytes(lead) + clip)
+            candidate = json.loads(wake.FinalResult())
+            words = candidate.get("result", [])
+            if (
+                candidate.get("text") != "аки"
+                or len(words) != 1
+                or words[0].get("word") != "аки"
+                or not 0.90 <= words[0].get("conf", 0) <= 1
+            ):
+                return 0
+            score = min(score, words[0]["conf"])
+        return score
 
     def isolated_name(self, result, pcm, target):
         """Require acoustic evidence for an isolated wake, not a text alias for OK."""
@@ -553,10 +606,7 @@ class Voice:
                             ):
                                 self.heard("interrupt", audio, result)
                         elif not self.cancel.is_set():
-                            once = (
-                                mode == "continuous"
-                                and time.monotonic() < deadline
-                            )
+                            once = mode == "continuous" and time.monotonic() < deadline
                             if self.manual_until == deadline:
                                 self.manual_until = 0
                             if follow_until and time.monotonic() >= follow_until:
@@ -640,9 +690,9 @@ class Voice:
         )
 
     def render(self, text):
-        import torch
-
         if self.synth is None:
+            import torch
+
             p = (
                 self.builtin
                 if self.has_builtin()

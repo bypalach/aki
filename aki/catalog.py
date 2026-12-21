@@ -66,21 +66,21 @@ def names_for(name):
     return {clean(name), base, *PRODUCTS.get(base, ())}
 
 
-# The small RU Vosk model can hear «Discord» as an ordinary Russian word.
+# Vosk RU can split app names into ordinary Russian words.
 # These are suggestions only, never aliases that may autostart an app.
-UNCERTAIN_DISCORD = frozenset({"де с карты", "ди с карты", "дисконт"})
+UNCERTAIN_DISCORD = frozenset({"де с карты", "ди с карты", "дисконт", "диска рта"})
+VOICE_HINTS = {name: "discord" for name in UNCERTAIN_DISCORD}
+VOICE_HINTS["с тим"] = "steam"
 
 
 def app_candidates(name, engine):
     keys = names_for(name)
-    uncertain = (
-        engine.origin == "voice"
-        and engine.direct_request
-        and clean(name) in UNCERTAIN_DISCORD
-    )
-    if uncertain:
-        keys.add("discord")
-    return keys, uncertain
+    if engine.origin == "voice" and engine.direct_request:
+        hint = VOICE_HINTS.get(clean(name))
+        if hint:
+            keys.add(hint)
+            return keys, True
+    return keys, False
 
 
 def app_paths():
@@ -182,17 +182,27 @@ class Catalog:
             )
         if len(matches) > 5:
             raise Clarify("Слишком много совпадений. Уточните название программы.")
-        self.pending = self.e.origin, monotonic() + 45, matches
-        choices = "\n".join(f"{i}. {app.caption}" for i, app in enumerate(matches, 1))
+        self.offer(matches, "Уточните программу.", lambda app: app.caption, self.launch)
+
+    def offer(self, matches, prompt, caption, choose):
+        self.pending = self.e.origin, monotonic() + 45, tuple(matches), choose
+        choices = "\n".join(
+            f"{i}. {caption(item)}" for i, item in enumerate(matches, 1)
+        )
         raise Clarify(
-            "Уточните программу. Скажите «Выбери номер один» или другой номер.\n"
-            + choices
+            prompt + " Скажите «Выбери номер один» или другой номер.\n" + choices
         )
 
     def choose(self, m):
         pending, self.pending = self.pending, None
-        if not pending or pending[0] != self.e.origin or monotonic() >= pending[1]:
+        if (
+            not pending
+            or pending[0] != self.e.origin
+            or monotonic() >= pending[1]
+            or not self.e.direct_request
+        ):
             raise Clarify("Нет активного выбора. Повторите название программы.")
+        _, _, items, accept = pending
         raw = m[1]
         idx = (
             CHOICES.index(raw)
@@ -201,9 +211,9 @@ class Catalog:
             if raw.isdigit()
             else ("один", "два", "три", "четыре", "пять").index(raw)
         )
-        if idx >= len(pending[2]):
+        if idx >= len(items):
             raise Clarify("Нет такого номера. Назовите программу ещё раз.")
-        return self.launch(pending[2][idx])
+        return accept(items[idx])
 
     def launch(self, item):
         windows.windows()

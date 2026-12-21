@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 
 from .basic import NUM, SITES
-from .catalog import NAMES, PRODUCTS, names_for
+from .catalog import NAMES, PRODUCTS, VOICE_HINTS, names_for
 from .core import WAKE, activate, clean
 from .russian import words
 from .storage import SECRET
@@ -45,6 +45,7 @@ _KNOWN = (
     | set(NAMES)
     | set(NAMES.values())
     | set(PRODUCTS)
+    | {name for group in PRODUCTS.values() for name in group}
     | {"браузер"}
 )
 
@@ -116,9 +117,15 @@ def review(engine, original, *, uncertain, named, read, step):
     if not plain(original):
         return None
     first, match = _single(engine, original)
+    targets = set()
     if first in _APP:
-        if not uncertain and _known(engine, match[1]):
-            return None
+        name = match[1]
+        if _known(engine, name):
+            if not uncertain:
+                return None
+            targets = names_for(name)
+        elif name in VOICE_HINTS:
+            targets = {VOICE_HINTS[name]}
     elif first and (not uncertain or not _allowed(engine, first)):
         return None
 
@@ -141,6 +148,10 @@ def review(engine, original, *, uncertain, named, read, step):
     ):
         return None
     second, match = _single(engine, candidate)
+    # Agreement on "open" or "switch" is insufficient if a known target
+    # changed. A voice hint limits possible suggestions, never execution.
+    if targets and (second != first or targets.isdisjoint(names_for(match[1]))):
+        return None
     if second in _APP:
         if first != second or not _known(engine, match[1]):
             return None

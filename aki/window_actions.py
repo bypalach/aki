@@ -287,6 +287,19 @@ def select(e, group, requested=""):
         names, _ = app_candidates(requested, e)
         stems = {EXE.get(k, k) for k in names}
         candidates = [w for w in candidates if w.exe in stems]
+        if (
+            2 <= len(candidates) <= 5
+            and e.direct_request
+            and e.origin in ("local", "voice")
+        ):
+            # Do not speak or log window titles. Show the full selection in
+            # the local level-2 confirmation, even after a numbered answer.
+            e.catalog.offer(
+                candidates,
+                "Найдено несколько окон, в порядке от переднего к заднему.",
+                lambda w: f"{w.exe} (PID {w.pid})",
+                lambda w: confirm_switch(e, w),
+            )
     else:
         # Only target the actual foreground window or the one beneath AKI.
         h, _ = control.target_window()
@@ -296,6 +309,14 @@ def select(e, group, requested=""):
     if len(candidates) != 1:
         raise Clarify("Найдено несколько окон. Оставьте одно окно нужной программы.")
     return candidates[0]
+
+
+def confirm_switch(e, target):
+    if target not in visible():
+        raise Clarify("Окно изменилось. Повторите команду переключения.")
+    if not e.confirm(2, f"Переключиться на окно?\n{target.exe} • {target.title[:140]}"):
+        raise InterruptedError()
+    return deliver(e, "switch", "switch", (), target)
 
 
 def activate(target):
@@ -331,6 +352,11 @@ def deliver(e, group, key, chord, target):
             raise InterruptedError()
         e.desktop.keys(*chord)
         return "Команда передана Windows."
+    if group == "switch":
+        if e.cancelled():
+            raise InterruptedError()
+        if target not in visible():
+            raise Clarify("Окно изменилось. Повторите команду переключения.")
     old = monitor(target.hwnd) if key.startswith("monitor") else None
     activate(target)
     if e.cancelled():
