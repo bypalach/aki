@@ -19,7 +19,7 @@ from aki.assistant import create
 from aki.basic import number
 from aki.command_speech import review
 from aki.core import Clarify, activate
-from aki.files import spoken_name
+from aki.files import spoken_name, voice_read_path
 from aki.listening import output_id
 from aki.profile import Profile, VoiceError, references, sample_vectors
 from aki.storage import Store
@@ -83,9 +83,10 @@ def argument(handler, match, devices=DEVICES):
     if handler in ("output", "brightness", "volume"):
         return number(match[1])
     if handler in ("file_info", "file_words", "document"):
-        name, _, folder = match[2 if handler == "document" else 1].partition(
-            " в папке "
-        )
+        text = match[2 if handler == "document" else 1]
+        if handler == "document" and match[1] == "прочитай":
+            text = voice_read_path(text)
+        name, _, folder = text.partition(" в папке ")
         parts = spoken_name(name), folder
         return (match[1], *parts) if handler == "document" else parts
     raise ValueError("Unsupported test handler")

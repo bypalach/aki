@@ -56,6 +56,10 @@ def test_registry_check_is_offline_and_uses_pure_parsers(monkeypatch):
         ("phones", "переключи звук на динамики", "wrong_argument"),
         ("phones", "переключи звук на монитор", "unresolved"),
         ("windows", "переключи звук на устройство 2", "matched"),
+        ("windows", "переключи звук на устройства два", "matched"),
+        ("windows", "переключи звук на устройства 2", "matched"),
+        ("windows", "переключи звук на устройства три", "unresolved"),
+        ("read", "прочитай файл план точка текст в папки архив", "matched"),
         ("windows", "переключи звук на устройство 1", "wrong_argument"),
         ("windows", "переключи звук на устройство 0", "unresolved"),
         ("windows", "переключи звук на устройство девять", "unresolved"),
@@ -109,3 +113,32 @@ def test_second_pass_requires_owner_and_cannot_change_number(engine):
         == "matched"
     )
     assert read.call_count == 2
+
+
+def test_spoken_device_two_is_confirmed_and_sets_the_second_endpoint(
+    tmp_path, monkeypatch
+):
+    import sys
+    from types import SimpleNamespace
+
+    from aki import control
+
+    api = Mock()
+    api.GetAllDevices.return_value = DEVICES
+    roles = SimpleNamespace(eConsole=0, eMultimedia=1)
+    monkeypatch.setitem(sys.modules, "pythoncom", Mock())
+    monkeypatch.setitem(
+        sys.modules, "pycaw.utils", SimpleNamespace(AudioUtilities=api, ERole=roles)
+    )
+    monkeypatch.setattr(control, "windows", lambda: None)
+    confirm = Mock(return_value=False)
+    with closing(Store(tmp_path)) as db:
+        app = create(db, desktop=Mock(), confirm=confirm)
+        app.ai = None
+        query = "переключи звук на устройства два"
+        assert "Отменено" in app.run(query, "voice")
+        confirm.assert_called_once_with(2, query)
+        api.GetAllDevices.assert_not_called()
+        confirm.return_value = True
+        assert "Headphones" in app.run(query, "voice")
+        api.SetDefaultDevice.assert_called_once_with("usb", [0, 1])

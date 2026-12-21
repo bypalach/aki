@@ -245,7 +245,7 @@ def install(e):
 
     r(
         "system_output",
-        r"устройств[ао] вывода|переключи звук на устройство (\d\d?|"
+        r"устройств[ао] вывода|переключи звук на устройств[ао] (\d\d?|"
         + choices(words(i) for i in range(1, 100))
         + ")",
         system_output,

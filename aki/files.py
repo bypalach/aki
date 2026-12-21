@@ -75,6 +75,16 @@ def spoken_name(name):
     return name
 
 
+def voice_read_path(text):
+    """Repair only the spoken folder separator following a spelled extension."""
+    name, sep, folder = text.partition(" в папки ")
+    if not sep or not folder or spoken_name(name) == name:
+        return text
+    if " в папке " in text or " в папки " in folder:
+        raise ValueError("Поддерживается один уровень папок.")
+    return name + " в папке " + folder
+
+
 def locate(root, text, *, document=False):
     """Resolve the spoken syntax 'имя в папке архив' without accepting a path."""
     if text.endswith(" в папке"):
@@ -187,9 +197,20 @@ def install(e):
             src.rename(dst)
         return "Готово."
 
-    def file(m):
-        op = m[1]
-        p = path(m[2])
+    def prepare_file(m):
+        op, text = m[1], m[2]
+        detail = m[0]
+        if op == "прочитай" and e.origin == "voice":
+            text = voice_read_path(text)
+            name, sep, folder = text.partition(" в папке ")
+            detail = f"Прочитать файл «{spoken_name(name)}»"
+            if sep:
+                detail += f" в папке «{folder}»"
+        return detail, (op, text)
+
+    def file(request):
+        op, text = request
+        p = path(text)
         if not p.is_file():
             raise ValueError("Файл не найден.")
         if op == "открой":
@@ -251,6 +272,7 @@ def install(e):
         file,
         "Прочитай файл план.txt",
         3,
+        prepare=prepare_file,
     )
     r(
         "trash",
