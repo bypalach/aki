@@ -2,7 +2,7 @@
 
 # AKI 0.1.13 • персональный помощник для Windows 11 x64
 
-[Тестовые сборки ветки 0.1.13](https://github.com/bypalach/aki/actions/workflows/windows.yml?query=branch%3Awork%2Faki-voice-0113) · [Релиз 0.1.11 и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.1.11) · [Справочник команд](docs/ACTIONS-018.md) · [Чек-лист и передача разработки](docs/CONTINUE-0113.md)
+[Тестовые сборки ветки 0.1.13](https://github.com/bypalach/aki/actions/workflows/windows.yml?query=branch%3Awork%2Faki-voice-0113) · [Релиз 0.1.12 и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.1.12) · [Справочник команд](docs/ACTIONS-018.md) · [Чек-лист и передача разработки](docs/CONTINUE-0113.md)
 
 Локальная настольная бета-версия. Имя произносится «Аки». По умолчанию помощник обращается к владельцу «Палач». Обычные команды не требуют языковой модели, подписки или подключения к облачному распознаванию.
 

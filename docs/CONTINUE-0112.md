@@ -1,6 +1,8 @@
 # AKI 0.1.12 · точка передачи
 
-Продолжайте с ветки [feature/aki-speech-0112](https://github.com/bypalach/aki/tree/feature/aki-speech-0112). [Код установщика](https://github.com/bypalach/aki/commit/ba3aae0e3e5c9338a9bb909b38f7dce6e67e3fa5) — `ba3aae0e3e5c9338a9bb909b38f7dce6e67e3fa5`. Документация и дополнительные проверки переданы следующим коммитом, поэтому вершина ветки имеет другой SHA. База и последний опубликованный [релиз 0.1.11](https://github.com/bypalach/aki/releases/tag/v0.1.11) — `c5a23827b076a4e13bc2e7b2f34c4f2122ce47b5`. В этой итерации `main`, видимость репозитория и релизы не меняли.
+После подготовки этой передачи опубликован [релиз 0.1.12](https://github.com/bypalach/aki/releases/tag/v0.1.12). Перед продолжением проверьте актуальную ветку разработки 0.1.13.
+
+Исходная точка передачи — ветка [feature/aki-speech-0112](https://github.com/bypalach/aki/tree/feature/aki-speech-0112). [Код установщика](https://github.com/bypalach/aki/commit/ba3aae0e3e5c9338a9bb909b38f7dce6e67e3fa5) — `ba3aae0e3e5c9338a9bb909b38f7dce6e67e3fa5`. Документация и дополнительные проверки переданы следующим коммитом, поэтому вершина ветки имеет другой SHA. База этой версии — [релиз 0.1.11](https://github.com/bypalach/aki/releases/tag/v0.1.11) — `c5a23827b076a4e13bc2e7b2f34c4f2122ce47b5`. На момент подготовки исходной передачи версия 0.1.12 ещё не была опубликована.
 
 ## Один запрос для нового чата
 
