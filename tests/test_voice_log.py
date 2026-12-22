@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 
+from aki import diagnostics
 from aki.storage import Store
 from aki.voice_log import log_command
 
@@ -118,3 +119,87 @@ def test_main_window_journal_and_delete(db, qtbot, monkeypatch):
     window.clear_kind("event")
     assert not db.rows("event") and window.events.count() == 0
     window.quit()
+
+
+def test_phrase_export_rechecks_the_filter_and_event_format(db):
+    from aki.voice_log import phrase_rows
+
+    db.set("voice_log", True)
+    assert log_command(db, "Аки, который час?", "command")
+    for record in (
+        "Речь · команда · «пароль от банка»",
+        "Речь · команда · «напечатай привет»",
+        "Речь · фон · «усни»",
+        "Речь · команда · «адрес на почте»",
+        "Речь · имя · «тест»\nЛичное",
+        "Речь · команда · «https://example.org»",
+        "voice · app · готово",
+        "Речь · команда · «цифры 123»",
+    ):
+        db.add("event", record)
+    db.db.execute(
+        "INSERT INTO items(kind,body,stamp) VALUES ('event','Речь · команда · «тест»','private')"
+    )
+    rows = phrase_rows(db)
+    assert len(rows) == 1
+    assert "Аки, который час?" in next(iter(rows.values()))
+
+
+@pytest.mark.parametrize("choice", ["cancel", "save", "deleted", "exists"])
+def test_only_explicitly_checked_phrases_reach_separate_file(
+    db, qtbot, monkeypatch, tmp_path, choice
+):
+    from unittest.mock import Mock
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog, QFileDialog, QListWidget, QPushButton
+
+    from aki.ui import Window
+
+    db.set("voice_log", True)
+    assert log_command(db, "Аки, который час?", "command")
+    assert log_command(db, "Открой Дискорд", "manual")
+    db.add("event", "PRIVATE")
+    w = Window(db, boot=False)
+    qtbot.addWidget(w)
+    w.navigate(12)
+    dest = tmp_path / "chosen.txt"
+    if choice == "exists":
+        dest.write_text("old", encoding="utf-8")
+
+    def select(dialog):
+        listing = dialog.findChild(QListWidget)
+        save = next(
+            b for b in dialog.findChildren(QPushButton) if "выбранное" in b.text()
+        )
+        assert listing.count() == 2 and not save.isEnabled()
+        assert all(listing.item(i).checkState() == Qt.Unchecked for i in range(2))
+        assert "Дискорд" in listing.item(0).text()
+        listing.item(0).setCheckState(Qt.Checked)
+        assert save.isEnabled()
+        return QDialog.Rejected if choice == "cancel" else QDialog.Accepted
+
+    def target(*args):
+        assert "AKI-phrases" in args[2]
+        if choice == "deleted":
+            db.remove("event")
+        return str(dest), ""
+
+    try:
+        picker = Mock(side_effect=target)
+        monkeypatch.setattr(QDialog, "exec", select)
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", picker)
+        w.export_phrases()
+        if choice == "save":
+            text = dest.read_text(encoding="utf-8-sig")
+            assert "Открой Дискорд" in text and len(text.splitlines()) == 1
+            assert "PRIVATE" not in text and "час" not in text
+            assert "Дискорд" not in diagnostics.report(db)
+        elif choice == "exists":
+            assert dest.read_text(encoding="utf-8") == "old"
+        else:
+            assert not dest.exists()
+            if choice == "cancel":
+                picker.assert_not_called()
+    finally:
+        w.quit()

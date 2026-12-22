@@ -6,6 +6,7 @@ recognizer result, microphone buffer, dictation or a background transcript.
 
 import re
 import sqlite3
+from datetime import datetime
 
 from .basic import NUM
 from .storage import SECRET, Store
@@ -39,12 +40,9 @@ _NUMBER = re.compile(
 )
 
 
-def log_command(db: Store, text: str, state: str) -> bool:
-    """Store a safe recognition attempt in the bounded, erasable event journal."""
-    if not isinstance(state, str) or state not in _STATES or not isinstance(text, str):
-        return False
+def _safe_phrase(text):
     if not 1 <= len(text) <= 160 or not _SPEECH.fullmatch(text):
-        return False
+        return ""
     phrase = " ".join(text.split())
     if (
         not phrase
@@ -52,6 +50,39 @@ def log_command(db: Store, text: str, state: str) -> bool:
         or _PRIVATE.search(phrase)
         or _NUMBER.search(phrase)
     ):
+        return ""
+    return phrase
+
+
+def phrase_rows(db: Store):
+    """Only offer filtered, opt-in speech entries. Never export arbitrary event bodies."""
+    rows = {}
+    for key, body, _, stamp in db.rows("event"):
+        if not isinstance(body, str) or not body.startswith("Речь · "):
+            continue
+        parts = body.split(" · ", 2)
+        if len(parts) != 3 or parts[1] not in _STATES.values():
+            continue
+        quoted = parts[2]
+        if not quoted.startswith("«") or not quoted.endswith("»"):
+            continue
+        phrase = _safe_phrase(quoted[1:-1])
+        if not phrase:
+            continue
+        try:
+            date = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            continue
+        rows[key] = f"{date}   Речь · {parts[1]} · «{phrase}»"
+    return rows
+
+
+def log_command(db: Store, text: str, state: str) -> bool:
+    """Store a safe recognition attempt in the bounded, erasable event journal."""
+    if not isinstance(state, str) or state not in _STATES or not isinstance(text, str):
+        return False
+    phrase = _safe_phrase(text)
+    if not phrase:
         return False
     try:
         # Make the opt-in check and the append atomic against toggling it off.

@@ -405,7 +405,7 @@ def test_no_round_up_at_speaker_threshold(tmp_path):
     p.db.close()
 
 
-@pytest.mark.parametrize("mode", ["draft", "probe", "enroll", "continuous"])
+@pytest.mark.parametrize("mode", ["draft", "probe", "wake_test", "enroll", "continuous"])
 def test_playback_starting_during_recognition_keeps_non_command_modes(
     tmp_path, monkeypatch, mode
 ):
@@ -438,7 +438,7 @@ def test_playback_starting_during_recognition_keeps_non_command_modes(
     assert heard.call_args.args[0] == ("interrupt" if mode == "continuous" else mode)
 
 
-@pytest.mark.parametrize("mode", ["once", "continuous", "probe"])
+@pytest.mark.parametrize("mode", ["once", "continuous", "probe", "wake_test"])
 def test_pause_per_voice_mode_preserves_enrollment(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
     from aki.voice import DEFAULT_PAUSE_MS

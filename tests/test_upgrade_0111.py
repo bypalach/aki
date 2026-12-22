@@ -14,11 +14,12 @@ def test_baseline_rejects_nonhosted_runner(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
     monkeypatch.setattr(installer, "fetch", lambda *_: pytest.fail("download"))
     with pytest.raises(SystemExit, match="disposable runner"):
-        installer.published_baseline(tmp_path)
+        installer.published_baseline(tmp_path, "0.1.11")
 
 
+@pytest.mark.parametrize("version", ["0.1.11", "0.1.12"])
 @pytest.mark.parametrize("corrupt", [None, "AKI-Setup.exe", "AKI-Check.ps1"])
-def test_only_pinned_baseline_and_manifest(tmp_path, monkeypatch, corrupt):
+def test_only_pinned_baseline_and_manifest(tmp_path, monkeypatch, corrupt, version):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
     digest = hashlib.sha256(b"sample").hexdigest()
@@ -33,10 +34,12 @@ def test_only_pinned_baseline_and_manifest(tmp_path, monkeypatch, corrupt):
         name: (len(data), hashlib.sha256(data).hexdigest())
         for name, data in assets.items()
     }
-    monkeypatch.setattr(installer, "BASELINE_FILES", pins)
+    monkeypatch.setitem(installer.BASELINES, version, pins)
 
     def get(url, **kwargs):
-        name = url.removeprefix(installer.BASELINE_URL)
+        name = url.removeprefix(
+            f"https://github.com/bypalach/aki/releases/download/v{version}/"
+        )
         response = requests.Response()
         response.url = url
         response.status_code = 200
@@ -49,10 +52,10 @@ def test_only_pinned_baseline_and_manifest(tmp_path, monkeypatch, corrupt):
     monkeypatch.setattr(requests, "get", get)
     if corrupt:
         with pytest.raises(TransferError, match="SHA-256"):
-            installer.published_baseline(tmp_path)
+            installer.published_baseline(tmp_path, version)
         assert not (tmp_path / corrupt).exists()
     else:
-        setup, expected = installer.published_baseline(tmp_path)
+        setup, expected = installer.published_baseline(tmp_path, version)
         assert setup.read_bytes() == assets["AKI-Setup.exe"]
         assert expected == {
             "AKI.exe": bytes.fromhex(digest),

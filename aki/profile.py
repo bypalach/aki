@@ -247,27 +247,63 @@ class Profile:
             and np.mean(values) >= 0.77
         )
 
+    @staticmethod
+    def input_quality(samples):
+        """The same input thresholds apply to both non-executing checks."""
+        x = np.asarray(samples, dtype="f")
+        if not x.size or not np.isfinite(x).all():
+            return "SILENCE", "Не удалось измерить уровень звука."
+        level = float(np.sqrt(np.mean(x * x)))
+        if level == 0:
+            return (
+                "SILENCE",
+                "Слабый вход • нет сигнала. Проверьте микрофон и устройство ввода.",
+            )
+        if np.mean(abs(x) > 0.99) > 0.015:
+            return "INPUT_CLIPPED", "Микрофон перегружен. Уменьшите усиление."
+        if level < 0.008:
+            return "INPUT_WEAK", "Слабый сигнал. Говорите ближе к микрофону."
+        if broadband_noise(x):
+            return (
+                "INPUT_NOISE",
+                "Заметен постоянный шум. Подойдите ближе к микрофону или отключите источник шума.",
+            )
+        return "INPUT_OK", "Уровень звука в норме."
+
+    def test_name(self, samples, result):
+        """One explicit local check only. Never authorize, route or journal a phrase."""
+        quality_code, quality = self.input_quality(samples)
+        raw = result.get("text", "").strip()
+        text = self.wake_text(result)
+        if not raw or quality_code == "SILENCE":
+            return (quality_code, "WAKE_EMPTY"), quality + " Слова не распознаны."
+        if not WAKE.match(text):
+            stage = "WAKE_MISS"
+            verdict = "Обращение не распознано. Начните с «Аки»."
+        elif not self.confident(result):
+            stage = "WAKE_UNCLEAR"
+            verdict = "Имя найдено, но уверенности в произнесённой фразе недостаточно."
+        elif text != raw:
+            stage = "WAKE_ALIAS"
+            verdict = "Обращение принято по включённой настройке «Окей»."
+        else:
+            stage = "WAKE_FOUND"
+            verdict = "Имя распознано."
+        preview = " ".join(raw.split())[:160]
+        return (
+            quality_code,
+            stage,
+        ), f"{quality} {verdict} Распознано на ПК — «{preview}»."
+
     def probe(
         self, samples, result, indicator=lambda x: None, *, step=lambda code: None
     ):
         """Report signal quality and recognition, never emit or persist a command."""
         x = np.asarray(samples, dtype="f")
-        if not x.size or not np.isfinite(x).all():
-            step("SILENCE")
-            return "Не удалось измерить уровень звука."
-        level = float(np.sqrt(np.mean(x * x)))
-        if level == 0:
-            step("SILENCE")
-            return "Слабый вход • нет сигнала. Проверьте микрофон и устройство ввода."
-        quality = (
-            "Микрофон перегружен. Уменьшите усиление."
-            if np.mean(abs(x) > 0.99) > 0.015
-            else "Слабый сигнал. Говорите ближе к микрофону."
-            if level < 0.008
-            else "Заметен постоянный шум. Подойдите ближе к микрофону или отключите источник шума."
-            if broadband_noise(x)
-            else "Уровень звука в норме."
-        )
+        code, quality = self.input_quality(x)
+        if code == "SILENCE":
+            step(code)
+            return quality
         wake = (
             "Имя услышано."
             if WAKE.match(self.wake_text(result))

@@ -452,3 +452,90 @@ def test_opt_in_voice_journal_only_records_addressed_commands(window, qtbot):
     w.voice_log.click()
     w.heard("once", None, phrase("плохо слышно", conf=0.1))
     assert len(rows()) == 2
+
+
+@pytest.mark.parametrize(
+    "words,okay,conf,expected",
+    [
+        ("аки выключи компьютер", False, 1, "WAKE_FOUND"),
+        ("окей открой дискорд", True, 1, "WAKE_ALIAS"),
+        ("окей открой дискорд", False, 1, "WAKE_MISS"),
+        ("пакет который час", False, 1, "WAKE_MISS"),
+        ("аки", False, 0.25, "WAKE_UNCLEAR"),
+        ("", False, 1, "WAKE_EMPTY"),
+    ],
+)
+def test_wake_button_only_previews_a_single_phrase(
+    window, monkeypatch, words, okay, conf, expected
+):
+    w = window
+    w.navigate(6)
+    w.profile.path.unlink()
+    w.profile.load = Mock(side_effect=AssertionError("Unexpected profile read"))
+    w.submit = Mock(side_effect=AssertionError("Never route a probe"))
+    w.db.set("okay", okay)
+    w.db.set("verify", True)
+    w.db.set("free", True)
+    w.db.set("voice_log", True)
+    w.db.set("command_giga", True)
+    w.db.set("hard_mute", True)
+    fake_input(w, monkeypatch, [{"text": words, "result": [{"conf": conf}]}])
+    checked = []
+
+    def available(root, name, *args, **kwargs):
+        checked.append(name)
+        return name in ("Речь RU", "Silero VAD")
+
+    monkeypatch.setattr("aki.ui.valid", available)
+    w.voice.start = lambda mode: w.voice.listen(mode)
+    w.wake_button.click()
+    assert "Диктор" not in checked and "Диктор Vosk" not in checked
+    assert w.microphone == "off" and w.wake_button.isEnabled()
+    assert w.db.get("hard_mute") and w.db.get("verify")
+    assert not w.profile.path.exists()
+    w.profile.load.assert_not_called()
+    assert w.voice.rec.decode.call_args.kwargs == {"identify": False}
+    assert w.voice.rec.decode.call_count == 1
+    w.submit.assert_not_called()
+    assert "Команда не выполнялась" in w.probe_info.text()
+    report = diagnostics.report(w.db)
+    assert (
+        "[WAKE_TEST]" in report and "[INPUT_OK]" in report and f"[{expected}]" in report
+    )
+    assert not any(k in report for k in ("[GIGA_CHECK]", "[VOICE]", "[CHAT]"))
+    if words:
+        assert words in w.probe_info.text()
+        if " " in words:
+            assert words not in report
+    assert not any("Речь ·" in row[1] for row in w.db.rows("event"))
+    assert not list(w.db.root.rglob("*.wav"))
+    assert w.wake_preview_timer.isActive()
+    w.navigate(0)
+    assert "Текст проверки скрыт" in w.probe_info.text()
+    assert not w.wake_preview_timer.isActive()
+
+
+def test_wake_button_cannot_show_cancelled_output(window):
+    w = window
+    w.navigate(6)
+    w.submit = Mock()
+    ticket = w.voice.cancel
+    w.hard_mute()
+    w.event_received("wake_result", (ticket, ("INPUT_OK", "WAKE_FOUND"), "PRIVATE"))
+    assert "PRIVATE" not in w.probe_info.text()
+    assert "[WAKE_FOUND]" not in diagnostics.report(w.db)
+    w.submit.assert_not_called()
+
+
+def test_leaving_voice_page_hides_pending_wake_preview(window):
+    w = window
+    w.navigate(6)
+    w.probe_pending = True
+    w.navigate(0)
+    w.event_received(
+        "wake_result", (w.voice.cancel, ("INPUT_OK", "WAKE_FOUND"), "PRIVATE")
+    )
+    w.navigate(6)
+    assert "[WAKE_FOUND]" in diagnostics.report(w.db)
+    assert not w.probe_pending and not w.wake_preview_timer.isActive()
+    assert "PRIVATE" not in w.probe_info.text()

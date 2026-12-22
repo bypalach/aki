@@ -14,6 +14,10 @@ on:
         description: Test upgrade from the published 0.1.11 installer, reinstall, restart and rollback
         type: boolean
         default: false
+      upgrade_0112:
+        description: Verify the upgrade from 0.1.12, restart, DPAPI settings and rollback
+        type: boolean
+        default: false
       acceptance:
         description: Also build 0.1.3, test upgrade and rollback and download public speech models
         type: boolean
@@ -96,6 +100,12 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
           .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account --published-0111
+      - name: Upgrade the published 0.1.12 installation and verify rollback with a synthetic DPAPI profile
+        if: inputs.upgrade_0112
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
+          .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account --published-0112
       - name: Verify frozen offline speech and long WAV
         if: inputs.acceptance
         shell: pwsh

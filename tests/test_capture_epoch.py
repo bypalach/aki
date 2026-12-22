@@ -101,6 +101,7 @@ def test_overflow_after_wake_wait_requires_new_activation(capture, mode):
     voice.recognize = Mock(side_effect=[{"text": "аки"}, {"text": "время"}])
     voice.listen(mode)
     assert call("voice_step", "EXPIRED") in voice.notify.call_args_list
+    assert call("voice_step", "INPUT_GAP") in voice.notify.call_args_list
     detector.reset.assert_called_once()
     if mode == "once":
         assert deliveries == [("once", "аки")]

@@ -2,6 +2,7 @@
 
 import platform
 import sqlite3
+from collections import Counter
 from datetime import datetime
 
 from . import __version__
@@ -28,6 +29,17 @@ STEPS = {
     "ONCE": "Говорить · одна команда",
     "CONTINUOUS": "По имени · ожидание обращения",
     "PROBE": "Проверка голоса без выполнения команды",
+    "WAKE_TEST": "Проверка имени без сравнения голоса и выполнения команды",
+    "WAKE_FOUND": "При проверке распознано имя «Аки»",
+    "WAKE_ALIAS": "При проверке сработала настройка «Окей»",
+    "WAKE_MISS": "При проверке обращение не распознано",
+    "WAKE_UNCLEAR": "При проверке найдено имя, но фраза распознана неуверенно",
+    "WAKE_EMPTY": "При проверке не распознано ни одного слова",
+    "INPUT_OK": "Уровень входа в норме",
+    "INPUT_NOISE": "В речевом фрагменте заметен постоянный шум",
+    "INPUT_WEAK": "В речевом фрагменте слабый сигнал",
+    "INPUT_CLIPPED": "В речевом фрагменте микрофон перегружен",
+    "INPUT_GAP": "Потеряны аудиокадры. Незавершённая фраза сброшена",
     "LEVEL": "Проверка микрофона",
     "ENROLL": "Регистрация голоса",
     "DENIED": "Windows запретила доступ к микрофону",
@@ -49,9 +61,9 @@ STEPS = {
     "GIGA_PROPOSAL": "Проверьте предложенную команду на ПК",
     "GIGA_MATCH": "Команда уточнена двумя распознавателями",
     "NAME": "Имя распознано",
-    "NO_NAME": "Имя не распознано. Скажите «Аки, который час?» одной фразой",
+    "NO_NAME": "Фрагмент без распознанного имени. Команда не запущена",
     "WAIT": "Имя распознано. Жду одну команду в течение 6 секунд",
-    "EXPIRED": "Время ожидания истекло. Повторите имя и команду",
+    "EXPIRED": "Ожидание завершено. Повторите имя и команду",
     "PROFILE": "Профиль недоступен. Проверьте учётную запись Windows и регистрацию",
     "SHORT": "Мало речи для сравнения. Скажите «Скажи сколько сейчас времени»",
     "MISMATCH": "Голос не совпал. Повторите в тишине",
@@ -179,7 +191,14 @@ _TIPS = {
     "ASR_TIMEOUT": "Закройте ресурсоёмкие программы и повторите через «Говорить».",
     "ASR_EMPTY": "Повторите через «Говорить» в тихом помещении.",
     "ASR_FAIL": "В «Моделях ИИ» проверьте распознавание и Silero VAD.",
-    "NO_NAME": "Для проверки команды без имени используйте «Говорить».",
+    "NO_NAME": "В разделе «Голос» нажмите «Проверить имя». Для команды без имени используйте «Говорить».",
+    "WAKE_MISS": "Проверьте выбранный вход. Скажите «Аки, который час?» в тишине.",
+    "WAKE_UNCLEAR": "Повторите проверку медленнее, ближе к микрофону.",
+    "WAKE_EMPTY": "Проверьте уровень входа. Скажите «Аки, который час?» без музыки.",
+    "INPUT_GAP": "Закройте ресурсоёмкие программы и повторите через «Говорить».",
+    "INPUT_NOISE": "Уменьшите фоновый шум, подойдите ближе к микрофону и проверьте имя.",
+    "INPUT_CLIPPED": "Уменьшите усиление микрофона и проверьте имя.",
+    "INPUT_WEAK": "Подойдите ближе к микрофону или увеличьте уровень входа.",
     "GIGA_FAIL": "Проверьте GigaAM v4 в «Моделях ИИ». До восстановления доступен Vosk.",
     "EXPIRED": "После имени произнесите команду в течение шести секунд.",
     "PROFILE": "Проверьте учётную запись Windows и доступ к профилю в «Голосе».",
@@ -193,9 +212,39 @@ _TIPS = {
 
 def _voice_tip(history):
     """Local and keyboard requests share end codes. Only consider voice attempts."""
-    voice = False
+    voice = background = followup = False
     problem = None
     for stamp, code in history:
+        if code in (
+            "START",
+            "CONTINUOUS",
+            "ONCE",
+            "INPUT_END",
+            "MIC_OFF",
+            "WAKE_TEST",
+            "PROBE",
+        ):
+            background = code == "CONTINUOUS"
+            followup = False
+        elif code == "WAIT":
+            followup = True
+        elif code in (
+            "NAME",
+            "ANY",
+            "VERIFIED",
+            "EXPIRED",
+            "ASR_TIMEOUT",
+            "MISMATCH",
+            "SHORT",
+            "UNCLEAR",
+        ):
+            followup = False
+        if background and code in ("NO_NAME", "ASR_EMPTY"):
+            # Room speech is not evidence of a failed request. Do not obscure
+            # the last actionable issue with an unrelated background segment.
+            if not followup:
+                continue
+            followup = False
         if code == "START":
             voice, problem = False, None
         elif code in ("VOICE", "KEYS"):
@@ -211,6 +260,15 @@ def _voice_tip(history):
             problem = (stamp, code)
         elif problem and (
             (code == "SIGNAL" and problem[1] == "SILENCE")
+            or (
+                code in ("WAKE_FOUND", "WAKE_ALIAS")
+                and problem[1]
+                in ("WAKE_MISS", "WAKE_UNCLEAR", "WAKE_EMPTY", "NO_NAME", "ASR_EMPTY")
+            )
+            or (
+                code == "INPUT_OK"
+                and problem[1] in ("INPUT_WEAK", "INPUT_NOISE", "INPUT_CLIPPED")
+            )
             or (code in ("GIGA_MATCH", "GIGA_PROPOSAL") and problem[1] == "GIGA_FAIL")
         ):
             problem = None
@@ -218,6 +276,38 @@ def _voice_tip(history):
         stamp, code = problem
         yield f"Последнее затруднение с голосом · {stamp} · {code}"
         yield _TIPS[code]
+
+
+def _speech_summary(history):
+    """Count fixed codes in exactly the exported window, including earlier sessions."""
+    counts = Counter(code for _, code in history)
+    if not counts["ASR"] and not counts["VOICE"]:
+        return
+    yield f"Речь за показанные {len(history)} шагов"
+    yield (
+        f"Начатые распознавания · {counts['ASR']}   "
+        f"Без имени · {counts['NO_NAME']}   Без слов · {counts['ASR_EMPTY']}"
+    )
+    yield (
+        f"Имя с командой · {counts['NAME']}   Ожидание после имени · {counts['WAIT']}   "
+        f"Передано голосом · {counts['VOICE']}"
+    )
+    active = False
+    results = Counter()
+    for _, code in history:
+        if code in ("START", "KEYS", "VOICE"):
+            active = code == "VOICE"
+        elif active and code in ("DONE", "CLARIFY", "LOCAL_FAIL", "CANCEL"):
+            results[code] += 1
+            active = False
+    yield (
+        f"Выполнено · {results['DONE']}   Уточнение · {results['CLARIFY']}   "
+        f"Ошибка выполнения · {results['LOCAL_FAIL']}   Отменено · {results['CANCEL']}"
+    )
+    if counts["NO_NAME"] or counts["ASR_EMPTY"]:
+        yield "Возможна фоновая речь. Число фрагментов не равно числу обращений."
+        yield "Для точной проверки остановите фон и нажмите «Голос → Проверить имя»."
+    yield ""
 
 
 def report(db):
@@ -232,6 +322,7 @@ def report(db):
             *_settings(db),
             _components(db),
             "",
+            *_speech_summary(history),
             *_voice_tip(history),
             "Ход обработки",
             *(f"{stamp}  {line(code)}" for stamp, code in history),

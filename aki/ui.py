@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QTextBrowser,
     QListWidget,
+    QListWidgetItem,
+    QDialog,
     QMessageBox,
     QSystemTrayIcon,
     QMenu,
@@ -40,7 +42,7 @@ from .voice import Voice, devices
 from . import audio_status
 from .audio_status import Issue
 from .profile import DEFAULT_THRESHOLD, VoiceError
-from .voice_log import log_command
+from .voice_log import log_command, phrase_rows
 from .command_speech import review, still_matches
 from .hardware import discover, MODES, detailed
 from .models import (
@@ -597,7 +599,13 @@ class Window(QMainWindow):
                 else QIcon()
             )
 
+    def clear_wake_preview(self):
+        self.wake_preview_timer.stop()
+        self.probe_info.setText("Текст проверки скрыт. Команда не выполнялась.")
+
     def navigate(self, i):
+        if i != 6 and self.wake_preview_timer.isActive():
+            self.clear_wake_preview()
         self.stack.switch(i)
         self.rail_light.select(self.nav[i])
         self.navigation.ensureWidgetVisible(self.nav[i], 0, 5)
@@ -642,6 +650,7 @@ class Window(QMainWindow):
         if self.microphone in (
             "level",
             "record",
+            "wake_test",
             "probe",
             "enroll",
             "once",
@@ -832,6 +841,7 @@ class Window(QMainWindow):
             "ONCE",
             "CONTINUOUS",
             "PROBE",
+            "WAKE_TEST",
             "ASR",
             "PROFILE",
             "NO_NAME",
@@ -885,7 +895,7 @@ class Window(QMainWindow):
             if self.mic_snapshot == snapshot:
                 return
             self.mic_snapshot = snapshot
-            if value in ("continuous", "once", "probe", "level", "enroll"):
+            if value in ("continuous", "once", "probe", "wake_test", "level", "enroll"):
                 self.voice_step("INPUT")
             elif value == "off":
                 if self.microphone != "off":
@@ -911,6 +921,7 @@ class Window(QMainWindow):
             )
             self.level_button.setEnabled(value == "off")
             self.probe_button.setEnabled(value == "off")
+            self.wake_button.setEnabled(value == "off")
             self.discard_button.setEnabled(value == "off")
             self.remove_profile_button.setEnabled(value == "off")
             if value == "off" and self.probe_pending:
@@ -932,6 +943,8 @@ class Window(QMainWindow):
                 if value == "draft"
                 else "●  Проверка микрофона"
                 if value == "level"
+                else "●  Проверка имени"
+                if value == "wake_test"
                 else "●  Запись в WAV"
                 if value == "record"
                 else "●  Микрофон включён • "
@@ -964,6 +977,19 @@ class Window(QMainWindow):
                 and self.core.state not in ("Синтез", "Ответ")
             ):
                 self.set_state("Ожидание")
+        elif key == "wake_result":
+            ticket, stages, message = value
+            if ticket is not self.voice.cancel or ticket.is_set() or self.quitting:
+                return
+            self.probe_pending = False
+            for stage in stages:
+                self.voice_step(stage)
+            if self.stack.currentIndex() != 6:
+                # The decoder can finish after the user has left the voice page.
+                self.clear_wake_preview()
+                return
+            self.probe_info.setText(message + " Команда не выполнялась.")
+            self.wake_preview_timer.start(30000)
         elif key == "probe":
             self.probe_pending = False
             self.probe_info.setText(value + " Команда не выполнялась.")
@@ -1118,6 +1144,11 @@ class Window(QMainWindow):
                     )
                 self.bus.post.emit(lambda: self.transcripts.from_mic(x, result, ticket))
                 return
+            if mode == "wake_test":
+                if not ticket.is_set():
+                    stages, message = self.profile.test_name(x, result)
+                    self.bus.event.emit("wake_result", (ticket, stages, message))
+                return
             if mode == "probe":
                 report = self.profile.probe(
                     x,
@@ -1257,7 +1288,7 @@ class Window(QMainWindow):
             self.navigate(9)
             return self.error("Нужны модели для микрофона • " + ", ".join(missing))
         if (
-            mode != "enroll"
+            mode not in ("enroll", "wake_test")
             and (mode == "probe" or self.db.get("verify", True))
             and not self.profile.path.is_file()
         ):
@@ -1265,13 +1296,16 @@ class Window(QMainWindow):
             self.navigate(6)
             self.stack.widget(6).ensureWidgetVisible(self.sample_info)
             return self.error("Для голосовых команд запишите три образца.")
-        if mode not in ("probe", "enroll"):
+        if mode not in ("probe", "enroll", "wake_test"):
             self.db.set("hard_mute", False)
-        if mode == "probe":
+        if mode in ("probe", "wake_test"):
+            self.wake_preview_timer.stop()
             self.probe_pending = True
             self.match_bar.setValue(0)
             self.probe_info.setText(
-                "Скажите «Аки, скажи сколько сейчас времени». Проверка без выполнения."
+                "Скажите «Аки, который час?». Текст виден только здесь 30 секунд."
+                if mode == "wake_test"
+                else "Скажите «Аки, скажи сколько сейчас времени». Проверка без выполнения."
             )
         self.event_received("mic", "starting")
         try:
@@ -1534,9 +1568,12 @@ class Window(QMainWindow):
         self.events = QListWidget()
         self.events.setMinimumHeight(180)
         self.pages[12].addWidget(self.events)
+        self.export_speech = button("Сохранить фразы…", self.export_phrases)
+        self.export_speech.setToolTip("В отдельный TXT попадут только отмеченные строки «Речь»")
         self.pages[12].addWidget(
             row(
                 button("Копировать строку", self.copy_event),
+                self.export_speech,
                 button("Очистить журнал", lambda: self.clear_kind("event")),
                 None,
             )
@@ -1562,11 +1599,58 @@ class Window(QMainWindow):
             self.trace_list.clear()
             self.trace_list.addItems(rows)
 
+    def export_phrases(self):
+        entries = phrase_rows(self.db)
+        if not entries:
+            return self.error(
+                "Нет доступных строк «Речь». В «Голосе» с согласия говорящего включите "
+                "запись текста обращений, затем нажмите «Говорить» и повторите команду."
+            )
+        dialog = QDialog(self)
+        dialog.setWindowTitle("AKI • Выберите фразы")
+        dialog.resize(670, 430)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label(
+            "Отметьте только фразы, которыми говорящий согласился поделиться. "
+            "Проверьте их на личные данные. Отдельный TXT сохранится на этом ПК.",
+            "muted", True,
+        ))
+        choices = QListWidget(dialog)
+        choices.setWordWrap(True)
+        layout.addWidget(choices)
+        for key, line in entries.items():
+            item = QListWidgetItem(line, choices)
+            item.setData(Qt.UserRole, key)
+            item.setCheckState(Qt.Unchecked)
+        confirm = button("Сохранить выбранное…", dialog.accept, "action")
+        confirm.setEnabled(False)
+
+        def selected():
+            for index in range(choices.count()):
+                item = choices.item(index)
+                if item.checkState() == Qt.Checked:
+                    yield item.data(Qt.UserRole)
+
+        choices.itemChanged.connect(lambda: confirm.setEnabled(any(selected())))
+        layout.addWidget(row(None, button("Отмена", dialog.reject), confirm))
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            keys = list(selected())
+        finally:
+            dialog.deleteLater()
+        if keys:
+            self.save_report(keys, entries)
+
     def export_diagnostics(self):
+        self.save_report()
+
+    def save_report(self, keys=(), entries=None):
+        stem = "AKI-phrases" if keys else "AKI-diagnostics"
         target, _ = QFileDialog.getSaveFileName(
             self,
-            "Сохранить диагностику",
-            datetime.now().strftime("AKI-diagnostics-%Y%m%d-%H%M%S.txt"),
+            "Сохранить выбранные фразы" if keys else "Сохранить диагностику",
+            datetime.now().strftime(stem + "-%Y%m%d-%H%M%S.txt"),
             "Текстовый файл (*.txt)",
         )
         if not target:
@@ -1574,17 +1658,26 @@ class Window(QMainWindow):
         path = Path(target)
         if path.suffix.lower() != ".txt":
             path = path.with_name(path.name + ".txt")
+        if keys:
+            current = phrase_rows(self.db)
+            if any(current.get(k) != entries[k] for k in keys):
+                return self.error("Журнал изменился. Выберите фразы ещё раз.")
+            content = "\n".join(current[k] for k in reversed(keys)) + "\n"
+        else:
+            content = diag.report(self.db)
         try:
             with path.open("x", encoding="utf-8-sig") as file:
-                file.write(diag.report(self.db))
+                file.write(content)
         except FileExistsError:
             return self.error("Такой файл уже есть. Выберите другое имя.")
         except OSError:
             return self.error(
-                "Не удалось сохранить диагностику. Выберите доступную папку."
+                "Не удалось сохранить TXT. Выберите доступную папку."
             )
         self.export_info.setText(
-            "Диагностика сохранена. Файл можно открыть и проверить перед отправкой."
+            "Выбранные фразы сохранены отдельно. Проверьте TXT перед отправкой."
+            if keys
+            else "Диагностика сохранена. Файл можно открыть и проверить перед отправкой."
         )
 
     def clear_kind(self, k):
@@ -1875,12 +1968,21 @@ class Window(QMainWindow):
         self.probe_button.setToolTip(
             "Проверить одну фразу без выполнения команды и сохранения текста"
         )
+        self.wake_button = button("Проверить имя", lambda: self.toggle_mic("wake_test"))
+        self.wake_button.setToolTip(
+            "Проверить «Аки» без профиля. Одна фраза на экране 30 секунд, без записи и выполнения."
+        )
+        self.wake_preview_timer = QTimer(self)
+        self.wake_preview_timer.setSingleShot(True)
+        self.wake_preview_timer.timeout.connect(self.clear_wake_preview)
         self.probe_info = label(
-            "Проверка голоса слушает одну фразу и не выполняет команду.", "muted", True
+            "«Проверить имя» показывает одну фразу на 30 секунд без записи и выполнения. "
+            "«Проверить голос» дополнительно сверяет профиль.", "muted", True
         )
         l.addWidget(
             row(
                 button("Записать образец", lambda: self.toggle_mic("enroll"), "action"),
+                self.wake_button,
                 self.probe_button,
                 self.remove_profile_button,
                 None,

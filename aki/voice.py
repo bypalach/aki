@@ -277,8 +277,20 @@ class Recognizer:
             index and target["word"] == "маки"
         ):
             return
+        start, end = target.get("start"), target.get("end")
+        if not (
+            type(start) in (int, float)
+            and type(end) in (int, float)
+            and 0 <= start < end <= len(pcm) / 32000
+        ):
+            return
         if target["word"] in ("оки", "окей"):
             score = self.aligned_name(pcm, target)
+            if not score and not index and start < 0.09:
+                # VAD can start its segment on the very first vowel. Restore
+                # only missing left context with silence, never previous audio.
+                # Repeat both competing grammars, keeping the original end.
+                score = self.aligned_name(pcm, target, pad_left=True)
             if score:
                 target.update(word="аки", conf=score)
                 result["text"] = " ".join(z["word"] for z in words)
@@ -312,18 +324,20 @@ class Recognizer:
             if short_end >= onset + 14000:
                 return
 
-    def aligned_name(self, pcm, target):
+    def aligned_name(self, pcm, target, *, pad_left=False):
         """Resolve a disputed first word without feeding the command into the decoder."""
         import vosk
 
         start, end = target.get("start"), target.get("end")
         if start is None or end is None or not 0 <= start < end <= len(pcm) / 32000:
             return 0
-        begin = max(0, round((start - 0.09) * 16000))
+        onset = round(start * 16000) - 1440
+        begin = max(0, onset)
+        missing = max(0, -onset) if pad_left else 0
         # Even 50 ms of the next word can change the decision. Keep the aligned
         # speech and flush with silence instead. Both decodes must agree, with
         # "окей" and unknown speech allowed in each grammar.
-        clip = pcm[2 * begin : 2 * round(end * 16000)] + bytes(3600)
+        clip = bytes(2 * missing) + pcm[2 * begin : 2 * round(end * 16000)] + bytes(3600)
         score = 1.0
         for lead, grammar in (
             (
@@ -463,6 +477,8 @@ class Voice:
         self.capture.start()
 
     def speaker_model(self, mode):
+        if mode == "wake_test":
+            return None
         if mode not in ("enroll", "probe") and not self.db.get("verify", True):
             return None
         if mode != "enroll" and self.profile.legacy():
@@ -470,6 +486,8 @@ class Voice:
         return "Диктор"
 
     def recognize(self, x, mode="once"):
+        if mode == "wake_test":
+            return self.rec.decode(x, identify=False)
         if mode == "enroll":
             return self.rec.decode(x, enrollment=True)
         if mode != "probe" and not self.db.get("verify", True):
@@ -489,7 +507,7 @@ class Voice:
             return None
         delay = self.db.get("command_pause_ms", DEFAULT_PAUSE_MS)
         if (
-            mode in ("continuous", "once", "probe")
+            mode in ("continuous", "once", "probe", "wake_test")
             and type(delay) is int
             and 450 <= delay <= 1500
             and delay != DEFAULT_PAUSE_MS
@@ -520,6 +538,7 @@ class Voice:
                 quiet = False
                 blocks = 0
                 overlap = False
+                gap_reported = False
                 while not self.cancel.is_set():
                     now = time.monotonic()
                     # A hotkey starts a new request. Discard any earlier VAD
@@ -557,6 +576,12 @@ class Voice:
                             self.manual_until = 0
                         if follow_until:
                             self.notify("voice_step", "EXPIRED")
+                        if overflow and command_input and not speaking and (
+                            follow_until or not gap_reported
+                        ):
+                            self.notify("voice_step", "INPUT_GAP")
+                            gap_reported = True
+                        if follow_until:
                             follow_until = 0
                             if mode == "once":
                                 break
@@ -565,7 +590,7 @@ class Voice:
                         continue
                     x = resample(mono(x), rate)[:512]
                     self.meter(spectrum(x))
-                    if not speaking and mode in ("once", "continuous", "probe"):
+                    if not speaking and mode in ("once", "continuous", "probe", "wake_test"):
                         peak = float(np.max(np.abs(x)))
                         if blocks % 4 == 0:
                             self.notify("input_level", level_percent(peak))
@@ -588,7 +613,7 @@ class Voice:
                         if follow_until and time.monotonic() >= follow_until:
                             # The loop head expires the wake and resets VAD.
                             continue
-                        if not speaking and mode in ("once", "continuous", "probe"):
+                        if not speaking and mode in ("once", "continuous", "probe", "wake_test"):
                             self.notify("voice_step", "ASR")
                         # Capture which manual grant applied to this segment.
                         # A shortcut pressed during ASR belongs to the next one.

@@ -95,3 +95,59 @@ def test_tip_uses_current_session_and_latest_stage(db):
     summary = diagnostics.report(db).split("Ход обработки")[0]
     assert "MISMATCH" in summary and "Проверить голос" in summary
     assert "NO_NAME" not in summary
+
+
+def test_room_speech_does_not_erase_actionable_failures(db):
+    for code in (
+        "START",
+        "CONTINUOUS",
+        "INPUT",
+        "SIGNAL",
+        "ASR",
+        "NAME",
+        "ANY",
+        "VOICE",
+        "CLOCK",
+        "DONE",
+        "ASR",
+        "NAME",
+        "ANY",
+        "GIGA_CHECK",
+        "VOICE",
+        "APP",
+        "CLARIFY",
+        "ASR",
+        "NO_NAME",
+        "ASR",
+        "ASR_EMPTY",
+        "KEYS",
+        "LOCAL",
+        "DONE",
+    ):
+        diagnostics.trace(db, code)
+    summary, timeline = diagnostics.report(db).split("Ход обработки")
+    assert "Начатые распознавания · 4" in summary
+    assert "Без имени · 1" in summary and "Без слов · 1" in summary
+    assert "Выполнено · 1" in summary and "Уточнение · 1" in summary
+    assert "Передано голосом · 2" in summary
+    assert "CLARIFY" in summary and "NO_NAME" not in summary
+    assert "[NO_NAME]" in timeline and "[ASR_EMPTY]" in timeline
+    diagnostics.trace(db, "START")
+    assert "Последнее затруднение" not in diagnostics.report(db)
+
+
+@pytest.mark.parametrize("begin", ["ONCE", "WAIT"])
+def test_empty_direct_utterance_is_still_actionable(db, begin):
+    for code in ("CONTINUOUS", "ASR", "NO_NAME", begin, "ASR", "ASR_EMPTY"):
+        diagnostics.trace(db, code)
+    summary = diagnostics.report(db).split("Ход обработки")[0]
+    assert "ASR_EMPTY" in summary
+
+
+def test_new_wake_check_replaces_previous_result(db):
+    for code in ("WAKE_TEST", "INPUT_NOISE", "WAKE_MISS", "INPUT_END"):
+        diagnostics.trace(db, code)
+    assert "WAKE_MISS" in diagnostics.report(db).split("Ход обработки")[0]
+    for code in ("WAKE_TEST", "INPUT_OK", "WAKE_FOUND", "INPUT_END"):
+        diagnostics.trace(db, code)
+    assert "Последнее затруднение" not in diagnostics.report(db)
