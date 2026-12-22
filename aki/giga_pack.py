@@ -99,6 +99,7 @@ def install_archive(root, source=None, progress=lambda *_: None):
 
         files = FILES[model.file]
         unpacked = sum(size for size, _ in files.values())
+        _notice(progress, "Проверка SHA-256 архива")
         with path.open("rb") as data:
             checksum = hashlib.sha256()
             while chunk := data.read(1024 * 1024):
@@ -116,6 +117,7 @@ def install_archive(root, source=None, progress=lambda *_: None):
                 raise ValueError(
                     "Недостаточно места для распаковки GigaAM. Архив оставлен на диске."
                 )
+            _notice(progress, "Распаковка GigaAM v4")
             data.seek(0)
             with tempfile.TemporaryDirectory(dir=root, prefix="giga-import-") as tmp:
                 stage = Path(tmp) / model.file
@@ -148,6 +150,7 @@ def install_archive(root, source=None, progress=lambda *_: None):
                                     // (100 * unpacked),
                                     model.size,
                                 )
+                _notice(progress, "Проверка распакованных файлов")
                 if not valid(tmp, GIGA, full=True):
                     raise ValueError("Ошибка целостности распакованной модели GigaAM.")
                 progress(model.size, model.size)

@@ -151,3 +151,16 @@ def test_new_wake_check_replaces_previous_result(db):
     for code in ("WAKE_TEST", "INPUT_OK", "WAKE_FOUND", "INPUT_END"):
         diagnostics.trace(db, code)
     assert "Последнее затруднение" not in diagnostics.report(db)
+
+
+def test_recycling_does_not_create_or_replace_microphone_problems(db):
+    for code in ("START", "MIC_OFF", "MODEL_REMOVE_FAIL"):
+        diagnostics.trace(db, code)
+    summary, steps = diagnostics.report(db).split("Ход обработки")
+    assert "Последнее затруднение" not in summary
+    assert "[MODEL_REMOVE_FAIL]" in steps
+    for code in ("MISMATCH", "MODEL_REMOVE_FAIL", "MODEL_REMOVED"):
+        diagnostics.trace(db, code)
+    summary, steps = diagnostics.report(db).split("Ход обработки")
+    assert "MISMATCH" in summary and "Проверить голос" in summary
+    assert "MODEL_REMOVE" not in summary and "[MODEL_REMOVED]" in steps

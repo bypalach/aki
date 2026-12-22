@@ -2730,6 +2730,7 @@ class Window(QMainWindow):
             progress.notice = notice
 
             if gguf:
+                notice("Проверка SHA-256 и импорт с диска")
                 return import_gguf(self.voice.root, gguf, progress)
             if archive:
                 if keys == (GIGA,):
@@ -2738,6 +2739,8 @@ class Window(QMainWindow):
                     return download_model(
                         self.voice.root, keys[0], progress, source=archive
                     )
+                current = "Голосовой набор"
+                notice("Распаковка и проверка файлов")
                 return install_pack(self.voice.root, archive, progress)
             for key in keys:
                 current = key

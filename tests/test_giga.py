@@ -73,7 +73,18 @@ def test_local_offline_import_only_installs_checked_members(pack, monkeypatch):
         "aki.giga_pack.download", lambda *args: pytest.fail("network access")
     )
     calls = []
-    assert install_archive(root, source, lambda n, size: calls.append(n / size)) == dest
+    stages = []
+
+    def progress(n, size):
+        calls.append(n / size)
+
+    progress.notice = stages.append
+    assert install_archive(root, source, progress) == dest
+    assert stages == [
+        "Проверка SHA-256 архива",
+        "Распаковка GigaAM v4",
+        "Проверка распакованных файлов",
+    ]
     assert calls == sorted(calls) and calls[-1] == 1
     assert valid(root, GIGA, full=True)
     assert {x.name for x in dest.iterdir()} == set(FILES[dest.name])
