@@ -76,6 +76,8 @@ def assess(engine, profile, result, read, expected, target):
         }:
             return "unexpected_proposal" if offer else "unexpected_target"
         return "no_test_target"
+    if not skill:
+        return "unknown"
     if skill != expected:
         return "wrong_handler"
     if target and target not in names:
@@ -83,7 +85,7 @@ def assess(engine, profile, result, read, expected, target):
     return "proposal" if offer else "matched"
 
 
-def check(root, speakers):
+def check(root, speakers, *, any_voice=False, okay=False):
     def offline(*args, **kwargs):
         raise AssertionError("Network access during the test")
 
@@ -93,6 +95,8 @@ def check(root, speakers):
         patch("socket.socket.connect", offline),
         patch("socket.getaddrinfo", offline),
     ):
+        db.set("verify", not any_voice)
+        db.set("okay", okay)
         engine = create(db, desktop=Mock())
         engine.ai = None
         v = Voice(db, None, None, None)
@@ -112,18 +116,27 @@ def check(root, speakers):
             detector.pop()
             return data if detector.empty() else None
 
-        positive, control = Counter(), Counter()
+        positive, control, alias = Counter(), Counter(), Counter()
         for speaker in speakers:
             db.set("speaker", speaker)
-            pair = references(
-                [
-                    sample_vectors(v.recognize(audio(text), "enroll"))
-                    for text in ENROLLMENT
-                ]
-            )
             profile = Profile(db)
-            profile.load = lambda noisy=False, pair=pair: pair[int(noisy)]
+            if any_voice:
+                profile.load = Mock(
+                    side_effect=AssertionError("Unexpected profile read")
+                )
+            else:
+                pair = references(
+                    [
+                        sample_vectors(v.recognize(audio(text), "enroll"))
+                        for text in ENROLLMENT
+                    ]
+                )
+                profile.load = lambda noisy=False, pair=pair: pair[int(noisy)]
             for case, text, expected, target in CASES:
+                # Explicit opt-in makes "Окей" a valid trigger. Keep these
+                # results separate from the six ordinary "Аки" requests.
+                if case == "near" and okay:
+                    expected = "place_Taskmgr.exe"
                 x = audio(text)
                 outcome = (
                     "vad"
@@ -137,9 +150,16 @@ def check(root, speakers):
                         target,
                     )
                 )
-                (positive if expected else control)[outcome] += 1
+                if case == "near" and okay:
+                    alias[outcome] += 1
+                else:
+                    (positive if expected else control)[outcome] += 1
                 print(speaker, case, outcome, flush=True)
+            if any_voice:
+                profile.load.assert_not_called()
         assert not engine.desktop.mock_calls
+        if okay:
+            print("Explicit alias", dict(alias))
         print("Synthetic target selection only", dict(positive))
         print("Controls (only the tested targets)", dict(control))
         if control["unexpected_target"] or control["unexpected_proposal"]:
@@ -150,5 +170,15 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--voices", choices=VOICES, nargs="+", default=VOICES)
+    parser.add_argument(
+        "--any-voice",
+        action="store_true",
+        help="Disable speaker comparison only in the isolated test database.",
+    )
+    parser.add_argument(
+        "--okay",
+        action="store_true",
+        help="Test the explicit opt-in activation by Окей separately.",
+    )
     args = parser.parse_args()
-    check(args.root, args.voices)
+    check(args.root, args.voices, any_voice=args.any_voice, okay=args.okay)

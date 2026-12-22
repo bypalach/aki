@@ -46,6 +46,7 @@ def test_scoped_aliases(engine, phrase, skill):
         ("нажмите клавишу следующий трек", "media_key", 2),
         ("нажми клавишу предыдущий трек", "media_key", 2),
         ("сколько слов файле план", "file_words", 3),
+        ("посчитай слова файле план", "file_words", 3),
         ("объединить строки в буфере", "clipboard_join", 3),
         ("переведи буфер в верхние регистры", "clipboard_upper", 3),
         ("переведи буфер в нижний регистры", "clipboard_lower", 3),
@@ -93,3 +94,12 @@ def test_no_implicit_window_or_target_guess(engine, monkeypatch):
     ):
         skill, _ = engine.match(phrase)
         assert not skill or skill.name == "app"
+
+
+@pytest.mark.parametrize("fragment", ["фойе", "фоли"])
+def test_ambiguous_file_request_is_not_arithmetic(engine, fragment):
+    phrase = "посчитай слова " + fragment + " план точка текст"
+    assert engine.match(phrase)[0] is None
+    assert "Уточните команду" in engine.run(phrase, "voice")
+    engine.confirm.assert_not_called()
+    assert engine.run("посчитай пять плюс три", "voice") == "8"

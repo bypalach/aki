@@ -34,6 +34,7 @@ PATHS = [
     "M3 6H8 M12 6H21 M3 18H13 M17 18H21 M8 4H12V8H8Z M13 16H17V20H13Z",
     "M5 3H19V21H5Z M9 8H15M9 12H15M9 16H13",
     "M12 2L21 22L12 16L3 22Z M12 2V16",
+    "M3 6H21 M9 6V3H15V6 M5.5 6L6.6 19Q6.8 21 8.6 21H15.4Q17.2 21 17.4 19L18.5 6 M10 10V17 M14 10V17",
 ]
 
 
@@ -83,9 +84,16 @@ QLineEdit#command:focus {border-color:#9d5371}
 #micPill {background:#211924; border:1px solid #342638; border-radius:14px}
 #micPill[active="true"] {background:#291b29; border-color:#422c3d}
 #micPill QLabel {font-size:12px;color:#d3c3d1}
-QCheckBox {spacing:10px;padding:6px 0}
-QCheckBox::indicator {width:16px;height:16px;border:1px solid #594b62;border-radius:5px;background:#211a29}
-QCheckBox::indicator:checked {background:#d77c9f;border-color:#f39cbc}
+QPushButton#removeModel {background:#1c1722;border:1px solid #392c3d;border-radius:10px;padding:0}
+QPushButton#removeModel:hover,QPushButton#removeModel:focus {background:#3e2030;border-color:#b9537b}
+QPushButton#removeModel:pressed {background:#552638}
+QPushButton#removeModel:disabled {background:#18151e;border-color:#2a2330}
+QPushButton#destructive {color:white;background:#a63659;border-color:#be4869}
+QPushButton#destructive:hover {background:#bd4268}
+QLabel#modelName {font-weight:600;color:#f3edf4}
+QLabel#modelDetails {font-size:12px;color:#b9adc0}
+QFrame#modelInstalled {background:#19151f;border:1px solid #302636;border-radius:12px}
+QFrame#modelAvailable {background:#141119;border:1px solid #26212e;border-radius:12px}
 QScrollArea {border:0}
 QScrollBar:vertical {background:transparent;width:7px}
 QScrollBar::handle:vertical {background:#45374c;border-radius:3px;min-height:24px}

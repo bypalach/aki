@@ -90,6 +90,7 @@ def test_local_files_only(offline):
             result = e.run(query, "voice")
             assert match in result and "exe" not in result, result
     assert "Слов • 3" in e.run("сколько слов в файле план точка текст")
+    assert "Слов • 3" in e.run("посчитай слова файле план точка текст", "voice")
     assert "Изменён" in e.run("размер файла план.txt")
     assert "Не удалось" in e.run("размер файла ../план.txt")
     assert "Не удалось" in e.run("размер файла test.exe")

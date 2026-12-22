@@ -64,6 +64,9 @@ def test_recheck_preserves_raw_asr_and_authorization_data(
     [
         "открой диск",
         "открой карты",
+        "аки перейди в окно с",
+        "аки не перейди в окно дисконт",
+        "переключись в дисконт и усни",
         "открой дискорд",
         "дисконт",
         "не открывай дисконт",
@@ -104,7 +107,9 @@ def test_disagreement_keeps_original_for_clarification(monkeypatch, second, conf
         json.dumps(result(second, confidence)),
     ]
     monkeypatch.setitem(
-        sys.modules, "vosk", SimpleNamespace(KaldiRecognizer=Mock(return_value=recognizer))
+        sys.modules,
+        "vosk",
+        SimpleNamespace(KaldiRecognizer=Mock(return_value=recognizer)),
     )
     assert ds.discord_command(None, result("открой дисконт"), PCM) == ""
 
@@ -161,14 +166,20 @@ def test_recheck_cannot_activate_or_bypass_speaker_and_keeps_original_journal(
 
 
 @pytest.mark.parametrize("votes", [(True, True), (False,), (True, False)])
-def test_named_switch_needs_both_verb_with_target_and_isolated_app(monkeypatch, votes):
-    data = result("эй аки переключись на дисконт")
+@pytest.mark.parametrize(
+    "action", ["переключись на", "перейди в окно", "переключись в"]
+)
+def test_named_switch_needs_both_verb_with_target_and_isolated_app(
+    monkeypatch, votes, action
+):
+    data = result(f"эй аки {action} дисконт")
     original = deepcopy(data)
     match = Mock(side_effect=votes)
     monkeypatch.setattr(ds, "_match", match)
-    expected = "переключись на дискорд" if all(votes) else ""
+    expected = action + " дискорд" if all(votes) else ""
     assert ds.discord_command(None, data, PCM) == expected
     assert data == original
-    assert match.call_args_list[0].args == (None, PCM[11200:], "переключись на ")
+    assert match.call_args_list[0].args == (None, PCM[11200:], action + " ")
     if votes[0]:
-        assert match.call_args_list[1].args == (None, PCM[25600:32000], "")
+        offset = 6400 * (len(action.split()) + 2)
+        assert match.call_args_list[1].args == (None, PCM[offset : offset + 6400], "")

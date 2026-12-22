@@ -157,6 +157,9 @@ class Transcripts:
         return self.w.db.get(KEY, BASIC)
 
     def ready(self):
+        if self.w.removing_model in ("Речь RU", GIGA):
+            self.w.error("Дождитесь окончания удаления голосовой модели.")
+            return False
         if self.cancel is not None:
             self.w.error("Дождитесь конца расшифровки или нажмите «Стоп».")
             return False

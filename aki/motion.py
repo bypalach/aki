@@ -2,9 +2,25 @@
 
 from math import hypot, pi, sin
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QStackedWidget, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QWidget,
+)
 
 
 def enabled(widget):
@@ -21,6 +37,81 @@ def tween(parent, duration, step, finish=None):
     if finish:
         animation.finished.connect(finish)
     return animation
+
+
+class PreferenceSwitch(QCheckBox):
+    """Keep native checkbox semantics, including Space, across the entire row."""
+
+    def __init__(self, title):
+        super().__init__(title)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.before_toggle = None
+        self.slide = tween(self, 145, lambda _: self.update())
+        self.toggled.connect(self._animate)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def nextCheckState(self):
+        if self.before_toggle is None or self.before_toggle(self):
+            super().nextCheckState()
+
+    def _animate(self, checked):
+        self.slide.stop()
+        if enabled(self):
+            self.slide.setStartValue(float(not checked))
+            self.slide.setEndValue(float(checked))
+            self.slide.start()
+        self.update()
+
+    def heightForWidth(self, width):
+        bounds = QRect(0, 0, max(90, width - 66), 1000)
+        return max(
+            38,
+            self.fontMetrics()
+            .boundingRect(bounds, Qt.TextWordWrap, self.text())
+            .height()
+            + 14,
+        )
+
+    def minimumSizeHint(self):
+        return QSize(150, 38)
+
+    def sizeHint(self):
+        return QSize(350, self.heightForWidth(350))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        active = self.isEnabled()
+        t = float(on)
+        if enabled(self) and self.slide.state() == QVariantAnimation.Running:
+            t = self.slide.currentValue()
+        if active and (self.underMouse() or self.hasFocus() or self.isDown()):
+            p.setPen(QPen(QColor("#b67192"), 1) if self.hasFocus() else Qt.NoPen)
+            p.setBrush(QColor("#352334" if self.isDown() else "#211b29"))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        if not active:
+            p.setOpacity(0.55)
+        y = (self.height() - 21) / 2
+        p.setPen(QPen(QColor("#e486ab" if on else "#695874"), 1))
+        p.setBrush(QColor("#b74972" if on else "#302736"))
+        p.drawRoundedRect(QRectF(7, y, 37, 21), 10.5, 10.5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#ffffff" if on else "#c0b2c7"))
+        p.drawEllipse(QRectF(10 + 16 * t, y + 3, 15, 15))
+        p.setPen(QColor("#f1ecf3"))
+        p.drawText(
+            self.rect().adjusted(57, 0, -9, 0),
+            Qt.AlignVCenter | Qt.TextWordWrap,
+            self.text(),
+        )
+        p.end()
 
 
 class PageCover(QWidget):

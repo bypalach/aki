@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QCheckBox,
     QComboBox,
     QSpinBox,
     QLineEdit,
@@ -33,7 +32,7 @@ from PySide6.QtWidgets import (
     QFrame,
 )
 from .art import Core, Floating, MicLight, VoiceBars, icon, state_caption
-from .motion import CommandLine, MotionButton, MotionLabel, PageStack, RailLight
+from .motion import CommandLine, MotionButton, MotionLabel, PageStack, PreferenceSwitch, RailLight
 from .core import WAKE, clean, activate
 from . import diagnostics as diag
 from .storage import Store, SECRET
@@ -55,6 +54,8 @@ from .models import (
     import_gguf,
     install as download_model,
 )
+from .model_removal import MIC_MODELS
+from .model_ui import ModelRow, request_removal
 from .offline import bundled, zip_keys
 from .speech_pack import install_pack
 from .giga_pack import install_archive
@@ -219,6 +220,7 @@ class Window(QMainWindow):
         self.live_span = None
         self.quitting = False
         self.voice_offer = None
+        self.pending_voice_preference = None
         self.tray = None
         self.nav = []
         self.pages = []
@@ -503,6 +505,8 @@ class Window(QMainWindow):
             after=self.clear_context,
         )
         self.keep_dialog.setEnabled(os.name == "nt")
+        if os.name != "nt":
+            self.keep_dialog.setToolTip("Для защиты истории нужна Windows с DPAPI.")
         self.transcripts = Transcripts(self)
         for item in self.engine.chat.snapshot()[1]:
             author = "Вы" if item["role"] == "user" else "AKI"
@@ -818,6 +822,14 @@ class Window(QMainWindow):
         if self.core.anim and self.core.state == "Ответ" and ticket == self.voice.epoch:
             self.core.envelope.feed(due, bars)
 
+    def update_start_hint(self):
+        paused = self.listen_start.isChecked() and self.db.get("hard_mute", False)
+        self.start_hint.setText(
+            "Фоновый запуск приостановлен. Чтобы разрешить его, нажмите «По имени в фоне» на главной."
+            if paused else
+            "Полное отключение микрофона сохраняется и после перезапуска. Для возобновления нажмите «По имени в фоне» на главной."
+        )
+
     def toggle_background(self):
         if self.microphone == "continuous":
             self.hard_mute()
@@ -825,6 +837,41 @@ class Window(QMainWindow):
             self.toggle_mic("continuous")
         else:
             self.error("Завершите текущую запись перед фоновым прослушиванием.")
+
+    def allow_voice_change(self, option):
+        """Don't change authorization rules while a capture can still deliver audio."""
+        if self.microphone == "off":
+            return True
+        if self.microphone != "continuous" or self.pending_voice_preference:
+            return False
+        ticket = self.voice.cancel
+        target = not option.isChecked()
+        if self.confirm_voice_change(option, target) and (
+            not self.quitting
+            and self.microphone == "continuous"
+            and ticket is self.voice.cancel
+            and not ticket.is_set()
+        ):
+            self.pending_voice_preference = (option, target, ticket)
+            self.hard_mute()
+        return False
+
+    def confirm_voice_change(self, option, target):
+        action = "включить" if target else "выключить"
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("AKI • Голос")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"Остановить фон и {action} «{option.text()}»?")
+        info = "После изменения включите «По имени в фоне» вручную."
+        if option is self.any_voice and target:
+            info = "Команды сможет давать любой рядом. Профиль сохранится. " + info
+        dialog.setInformativeText(info)
+        apply = dialog.addButton("Остановить и " + action, QMessageBox.AcceptRole)
+        cancel = dialog.addButton("Отмена", QMessageBox.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is apply
 
     def set_any_voice(self, enabled):
         self.cancel_review()
@@ -834,6 +881,7 @@ class Window(QMainWindow):
 
     def voice_step(self, code):
         if code == "MIC_OFF":
+            self.update_start_hint()
             self.dismiss_offer()
         if code not in diag.STEPS:
             return
@@ -895,6 +943,7 @@ class Window(QMainWindow):
             if self.mic_snapshot == snapshot:
                 return
             self.mic_snapshot = snapshot
+            self.update_start_hint()
             if value in ("continuous", "once", "probe", "wake_test", "level", "enroll"):
                 self.voice_step("INPUT")
             elif value == "off":
@@ -912,8 +961,15 @@ class Window(QMainWindow):
                 ):
                     self.voice_step("MIC_OFF")
             self.microphone = value
-            self.any_voice.setEnabled(value == "off")
-            self.command_giga.setEnabled(value == "off")
+            for option in self.guarded_voice_options:
+                option.setEnabled(value in ("off", "continuous"))
+            self.voice_lock_hint.setVisible(value != "off")
+            self.voice_lock_hint.setText(
+                "Фон включён. При смене режима доступа, GigaAM или обращения без имени "
+                "AKI предложит остановить микрофон."
+                if value == "continuous"
+                else "Настройки доступа, GigaAM и обращения без имени доступны после остановки записи."
+            )
             self.inputs.setEnabled(value == "off")
             self.background_button.setEnabled(value in ("off", "continuous"))
             self.background_button.setText(
@@ -965,7 +1021,21 @@ class Window(QMainWindow):
             self.mic_button.setText("Говорить" if off else "Отключить")
             if self.tray:
                 self.tray_listen.setEnabled(off)
-            self.free_voice.setEnabled(off)
+            if off and self.pending_voice_preference:
+                option, target, ticket = self.pending_voice_preference
+                self.pending_voice_preference = None
+                if (
+                    not self.quitting
+                    and not self.input_issue
+                    and ticket is self.voice.cancel
+                    and ticket.is_set()
+                ):
+                    option.setChecked(target)
+                    message = "Настройка сохранена. Для прослушивания нажмите «По имени в фоне»."
+                    self.input_info.setText(message)
+                    self.notice.setText(message)
+                    self.notice.show()
+                    self.notice_timer.start(6000)
             if self.tray:
                 self.tray.setToolTip("AKI • " + self.mic_status.text())
                 self.tray.setIcon(self.windowIcon() if off else icon(6, "#eb96b2", 48))
@@ -1236,8 +1306,8 @@ class Window(QMainWindow):
             self.bus.event.emit("error", str(e))
 
     def hard_mute(self):
-        self.bus.event.emit("voice_step", "MIC_OFF")
         self.db.set("hard_mute", True)
+        self.bus.event.emit("voice_step", "MIC_OFF")
         self.voice.mute()
 
     def enrollment_hint(self, index=0):
@@ -1248,6 +1318,8 @@ class Window(QMainWindow):
         )[index]
 
     def toggle_mic(self, mode="once"):
+        if self.removing_model in MIC_MODELS and self.microphone == "off":
+            return self.error("Дождитесь окончания удаления голосовой модели.")
         if self.transcripts.mic_ticket is not None:
             return self.error("Дождитесь черновика или нажмите «Стоп» для отмены.")
         if (
@@ -1378,7 +1450,8 @@ class Window(QMainWindow):
 
         value = self.db.get(key, default)
         if isinstance(default, bool):
-            w = QCheckBox(title)
+            w = PreferenceSwitch(title)
+            w.setProperty("setting", key)
             w.setChecked(value)
             w.toggled.connect(save)
             self.pages[idx].addWidget(w)
@@ -1833,13 +1906,17 @@ class Window(QMainWindow):
                 None,
             )
         )
-        self.any_voice = QCheckBox("Принимать команды от любого голоса")
+        self.voice_lock_hint = label("", "muted", True)
+        self.voice_lock_hint.hide()
+        l.addWidget(self.voice_lock_hint)
+        self.any_voice = PreferenceSwitch("Принимать команды от любого голоса")
+        self.any_voice.setProperty("setting", "verify")
         self.any_voice.setChecked(not self.db.get("verify", True))
         self.any_voice.toggled.connect(self.set_any_voice)
         l.addWidget(self.any_voice)
         l.addWidget(
             label(
-                "При включении проверка владельца отключена. Команду может произнести кто угодно. Профиль сохраняется. Перед изменением остановите микрофон.",
+                "При включении проверка владельца отключена. Команду может произнести кто угодно. Профиль сохраняется. Во время фонового прослушивания AKI запросит подтверждение остановки.",
                 "muted",
                 True,
             )
@@ -1857,15 +1934,12 @@ class Window(QMainWindow):
             "muted", True,
         ))
         self.listen_start = self.pref(
-            6, "Слушать в фоне при запуске AKI", "listen_start", False
+            6, "Слушать в фоне при запуске AKI", "listen_start", False,
+            after=self.update_start_hint,
         )
-        l.addWidget(
-            label(
-                "Полное отключение микрофона сохраняется и после перезапуска. Для возобновления нажмите «По имени в фоне» на главной.",
-                "muted",
-                True,
-            )
-        )
+        self.start_hint = label("", "muted", True)
+        l.addWidget(self.start_hint)
+        self.update_start_hint()
         self.voice_log = self.pref(
             6,
             "Записывать текст обращений в журнал событий на этом ПК",
@@ -1923,6 +1997,9 @@ class Window(QMainWindow):
         self.pref(
             6, "Принимать «окей» за «Аки» (больше ложных срабатываний)", "okay", False
         )
+        self.guarded_voice_options = (self.any_voice, self.command_giga, self.free_voice)
+        for option in self.guarded_voice_options:
+            option.before_toggle = self.allow_voice_change
         self.pref(6, "Порог совпадения, %", "threshold", DEFAULT_THRESHOLD, (30, 95))
         from .voice import DEFAULT_PAUSE_MS
 
@@ -1962,8 +2039,7 @@ class Window(QMainWindow):
             "Забыть новые образцы и оставить сохранённый профиль"
         )
         self.discard_button.hide()
-        l.addWidget(row(self.discard_button, None))
-        self.remove_profile_button = button("Удалить профиль", self.reset_profile)
+        self.remove_profile_button = button("Удалить профиль", self.reset_profile, "chip")
         self.probe_button = button("Проверить голос", lambda: self.toggle_mic("probe"))
         self.probe_button.setToolTip(
             "Проверить одну фразу без выполнения команды и сохранения текста"
@@ -1984,11 +2060,11 @@ class Window(QMainWindow):
                 button("Записать образец", lambda: self.toggle_mic("enroll"), "action"),
                 self.wake_button,
                 self.probe_button,
-                self.remove_profile_button,
                 None,
             )
         )
         l.addWidget(self.probe_info)
+        l.addWidget(row(self.discard_button, None, self.remove_profile_button))
         l.addWidget(label("СИНТЕЗ", "tag"))
         self.speak_option = self.pref(
             6, "Озвучивать ответы", "speak", self.voice.has_builtin()
@@ -2307,12 +2383,15 @@ class Window(QMainWindow):
         l = self.pages[9]
         l.addWidget(
             label(
-                "Для команд нужен голосовой набор. Для чата выберите одну Qwen3. GigaAM улучшает диктовку и расшифровку WAV.",
+                "Для голосовых команд установите набор речи. Для чата выберите одну Qwen3.",
                 "muted",
                 True,
             )
         )
         self.model_buttons = {}
+        self.remove_buttons = {}
+        self.model_rows = {}
+        self.removing_model = None
         self.needs_repair = set()
         self.ru_checked = False
         self.model_request = 0
@@ -2354,29 +2433,18 @@ class Window(QMainWindow):
         l.addWidget(self.voice_next)
         self.progress = QProgressBar()
         self.progress.setValue(0)
+        self.progress.hide()
         l.addWidget(self.progress)
-        model_labels = {
-            GIGA: "GigaAM v4 • команды, диктовка и WAV",
-            "Диктор": "Диктор • WeSpeaker",
-            "Диктор Vosk": "Диктор Vosk • старые профили",
-        }
-        for key, m in CAT.items():
-            size = f"{m.size / 1e6:,.1f}".replace(",", " ").replace(".", ",")
-            b = button("Скачать", lambda k=key: self.download(k))
-            self.model_buttons[key] = b
-            l.addWidget(
-                row(
-                    label(model_labels.get(key, key), wrap=True),
-                    None,
-                    label(f"{size} МБ  •  {m.license}", "muted", True),
-                    b,
-                )
-            )
+        for key in CAT:
+            item = ModelRow(self, key)
+            self.model_rows[key] = item
+            self.model_buttons[key] = item.install
+            self.remove_buttons[key] = item.remove
+            l.addWidget(item)
         self.choose_models_button = button("Другая папка", self.choose_models)
         self.default_models_button = button(
             "По умолчанию", lambda: self.choose_models(True)
         )
-        self.models_ready()
         self.suggestion = label("", "muted", True)
         l.addWidget(self.suggestion)
         self.llm_choice = self.pref(
@@ -2414,6 +2482,24 @@ class Window(QMainWindow):
         self.show_model_folder()
         l.addWidget(self.folder_info)
         l.addWidget(row(self.choose_models_button, self.default_models_button, None))
+        self.models_ready()
+
+    def remove_model(self, key):
+        request_removal(self, key)
+
+    def enable_model_actions(self, enabled):
+        for control in (
+            self.pack_button,
+            self.local_pack_button,
+            self.gguf_button,
+            self.choose_models_button,
+            self.default_models_button,
+            self.retry_button,
+            self.use_model,
+            *self.model_buttons.values(),
+            *self.remove_buttons.values(),
+        ):
+            control.setEnabled(enabled)
 
     def show_model_folder(self):
         current = self.voice.root
@@ -2507,7 +2593,8 @@ class Window(QMainWindow):
                 self.needs_repair.add("Речь RU")
                 self.model_status.setText(message)
                 self.retry_offer(("Речь RU",))
-            self.models_ready()
+            if not self.removing_model:
+                self.models_ready()
 
         self.job(lambda: check_ru(self.voice.root), complete, complete)
 
@@ -2519,11 +2606,7 @@ class Window(QMainWindow):
     def models_ready(self):
         self.downloading = False
         self.pause_button.setEnabled(False)
-        self.pack_button.setEnabled(True)
-        self.local_pack_button.setEnabled(True)
-        self.gguf_button.setEnabled(True)
-        self.choose_models_button.setEnabled(True)
-        self.default_models_button.setEnabled(True)
+        self.enable_model_actions(True)
         self.pause_button.setText("Приостановить")
         self.voice_next.setVisible(
             self.ru_checked
@@ -2548,7 +2631,17 @@ class Window(QMainWindow):
                 if bundled((k,))
                 else "Скачать"
             )
-            b.setEnabled(True)
+            path = self.voice.root / CAT[k].file
+            builtin = k == "Silero TTS" and self.voice.has_builtin()
+            try:
+                local = path.exists() and not (
+                    builtin and path.samefile(self.voice.builtin)
+                )
+            except OSError:
+                local = False
+            self.model_rows[k].refresh(
+                available=exists, builtin=builtin, local=local, repair=k in self.needs_repair
+            )
         if not self.model_status.text():
             self.model_status.setText(
                 "Русский голос встроен. Для микрофона нужны Речь RU, WeSpeaker и VAD · 75 МБ."
@@ -2557,7 +2650,7 @@ class Window(QMainWindow):
             )
 
     def download(self, selection, archive=None, gguf=None):
-        if self.downloading:
+        if self.downloading or self.removing_model:
             return
         keys = (selection,) if isinstance(selection, str) else tuple(selection)
         self.model_request += 1
@@ -2582,18 +2675,13 @@ class Window(QMainWindow):
         if "Речь RU" in keys:
             self.ru_checked = False
             self.voice_next.hide()
-        self.pack_button.setEnabled(False)
-        self.local_pack_button.setEnabled(False)
-        self.gguf_button.setEnabled(False)
+        self.enable_model_actions(False)
         self.use_model.hide()
-        self.choose_models_button.setEnabled(False)
-        self.default_models_button.setEnabled(False)
         self.pause_button.setText("Отменить" if archive or gguf else "Приостановить")
-        for b in self.model_buttons.values():
-            b.setEnabled(False)
         self.pause_button.setEnabled(not verify_only)
         self.cancel_download.clear()
         self.progress.setValue(0)
+        self.progress.show()
         self.model_status.setText("Проверяю файлы…")
         total = sum(CAT[k].size for k in keys)
 
@@ -2681,6 +2769,7 @@ class Window(QMainWindow):
             self.model_status.setText(msg)
             if not self.cancel_download.is_set():
                 self.progress.setValue(0)
+                self.progress.hide()
                 self.set_state("Ошибка")
                 self.error_timer.start(2000)
 
@@ -2825,6 +2914,8 @@ class Window(QMainWindow):
             11, "Запускать вместе с Windows", "autorun", False, after=self.set_autorun
         )
         self.autorun.setEnabled(os.name == "nt")
+        if os.name != "nt":
+            self.autorun.setToolTip("Автозапуск доступен в Windows.")
         self.pref(
             11,
             "Видеоплощадка по умолчанию",

@@ -9,7 +9,7 @@ from .profile import Profile
 # A homophone alone is never enough evidence to substitute an app name.
 _REQUEST = re.compile(
     r"(?P<prefix>(?:(?:(?:эй|слушай) )?аки )?"
-    r"(?P<action>открой|запусти|переключись на)) (?:дисконт|де с карты|ди с карты)"
+    r"(?P<action>открой|запусти|переключись на|переключись в|перейди в окно)) (?:дисконт|де с карты|ди с карты)"
 )
 # Both syllables are in the Vosk small RU lexicon. Include real competing
 # targets and unknown speech to avoid forcing an arbitrary name to match.
@@ -70,11 +70,12 @@ def discord_command(model, result, pcm):
         # long "переключись на" grammar. Decode the verb and target together
         # with 50 ms of onset context. Wake and owner verification still use
         # the original full recording. Switching always needs confirmation.
-        if heard["action"] == "переключись на" and prefix != heard["action"]:
-            verb = words[len(prefix.split()) - 2]
+        action = heard["action"]
+        if action.startswith("пере") and prefix != action:
+            verb = words[len(prefix.split()) - len(action.split())]
             onset = max(0, round(verb["start"] * 16000) - 800)
             instruction = pcm[2 * onset :]
-            prefix = heard["action"]
+            prefix = action
         if _match(model, instruction, prefix + " ") and _match(
             model, pcm[2 * start : 2 * end], ""
         ):

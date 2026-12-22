@@ -343,7 +343,14 @@ def test_background_without_speaker_model_then_restore_owner(
         w.profile.load.assert_not_called()
         assert w.microphone == "continuous"
         assert "любой голос" in w.mic_status.text()
-        assert not w.any_voice.isEnabled()
+        # Cancelling an edit while listening must leave both capture and the
+        # current authorization rule alone. The control is no longer inert.
+        confirm = Mock(return_value=False)
+        m.setattr(w, "confirm_voice_change", confirm)
+        w.any_voice.click()
+        confirm.assert_called_once_with(w.any_voice, False)
+        assert w.microphone == "continuous" and w.any_voice.isChecked()
+        assert not w.db.get("verify") and not w.voice.cancel.is_set()
         w.background_button.click()
         qtbot.waitUntil(lambda: w.microphone == "off")
     assert ":" in w.reply.text()
@@ -404,6 +411,9 @@ def test_background_startup_stop_has_priority(window, monkeypatch):
     w.event_received("mic", "off")
     startup(w)
     assert w.voice.start.call_count == 1 and w.microphone == "off"
+    assert "приостановлен" in w.start_hint.text()
+    w.background_button.click()
+    assert not w.db.get("hard_mute") and "приостановлен" not in w.start_hint.text()
 
 
 def test_sleep_requires_wake_even_with_free_mode_and_any_voice(window, qtbot):
