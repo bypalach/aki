@@ -10,6 +10,11 @@ from . import __version__
 # Only keys are persisted. Do not add raw driver messages, arguments, model
 # output, device names, matching scores, spoken text or file paths here.
 STEPS = {
+    "GUEST": "Разрешённый пользователь · только время и дата",
+    "WAKE_CANDIDATE": "Слышу похожее на «Аки» · проверяю обращение",
+    "STT_FALLBACK": "Основной движок не дал результата · проверяю через Vosk",
+    "DIALOG": "Слушаю продолжение разговора",
+    "ACOUSTIC": "Подтвердите команду после акустического обращения",
     "START": "Запущена AKI",
     "STOP": "Действие остановлено",
     "KEYS": "Ввод с клавиатуры",

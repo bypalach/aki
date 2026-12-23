@@ -70,8 +70,8 @@ def verify_package(root):
         root / "dist/AKI/_internal/aki/phone.html"
     ).read_bytes():
         bad.append("phone.html")
-    for p in sorted((root / "aki").glob("*.py")):
-        name = "aki" if p.stem == "__init__" else "aki." + p.stem
+    for p in sorted((root / "aki").rglob("*.py")):
+        name = ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__")
         if stable(pyz.extract(name)) != stable(compile(p.read_bytes(), str(p), "exec")):
             bad.append(name)
     if bad:

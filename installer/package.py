@@ -20,6 +20,7 @@ SOURCE = (
     "requirements-win311.txt",
     "main.py",
     "aki/*.py",
+    "aki/speech/*.py",
     "aki/phone.html",
     "tests/*.py",
     "checks/*.py",

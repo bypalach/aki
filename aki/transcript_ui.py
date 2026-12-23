@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .dictation import Dictation
 from .files import target
 from .models import GIGA, valid
 
@@ -130,7 +129,7 @@ class Transcripts:
         from .ui import button, label, row
 
         self.w = w
-        self.rec = Dictation(w.voice.root)
+        self.rec = w.voice.pool.giga
         self.cancel = None
         self.mic_ticket = None
         self.mic_button = button("Диктовать", self.mic, "chip", 6)

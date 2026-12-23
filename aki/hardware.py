@@ -7,7 +7,7 @@ import psutil
 from .voice import devices
 
 GB = 1024**3
-MODES = ["Экономичный", "Сбалансированный", "Максимальное качество"]
+MODES = ["Экономичный", "Сбалансированный", "Максимальное качество", "Игровой"]
 
 
 def recommend(ram, free):
@@ -25,6 +25,33 @@ def suggest_model(ram, free):
     return "Пока использовать быстрые команды без модели"
 
 
+def speech_capabilities():
+    features = {}
+    if sys.platform == "win32":
+        import ctypes
+
+        present = ctypes.windll.kernel32.IsProcessorFeaturePresent
+        features = {"AVX": bool(present(39)), "AVX2": bool(present(40))}
+    elif Path("/proc/cpuinfo").is_file():
+        flags = Path("/proc/cpuinfo").read_text(errors="replace").lower().split()
+        features = {k: k.lower() in flags for k in ("AVX", "AVX2")}
+    result = {k: "да" if v else "нет" for k, v in features.items()}
+    result["Физические ядра"] = psutil.cpu_count(logical=False) or "нет данных"
+    result["Доступно ОЗУ"] = f"{psutil.virtual_memory().available / GB:.1f} ГБ"
+    try:
+        import ctranslate2 as ct
+
+        result["Whisper CPU"] = ", ".join(sorted(ct.get_supported_compute_types("cpu")))
+        result["Whisper CUDA"] = (
+            ", ".join(sorted(ct.get_supported_compute_types("cuda")))
+            if ct.get_cuda_device_count()
+            else "нет"
+        )
+    except (ImportError, OSError, RuntimeError, ValueError):
+        result["Whisper CUDA"] = "недоступно"
+    return result
+
+
 def discover(root):
     ram = psutil.virtual_memory().total / GB
     free = shutil.disk_usage(root).free / GB
@@ -38,6 +65,7 @@ def discover(root):
         "Вычисления": "CPU",
         "Видео": "Нет данных",
     }
+    summary.update(speech_capabilities())
     inventory = query("hardware")
     if isinstance(inventory, dict):
         summary["Процессор"] = inventory.get("cpu") or summary["Процессор"]

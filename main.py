@@ -153,6 +153,8 @@ def smoke(app, output, models=None):
             db.set("keep_dialog", False)
             log("OK Win32 / DPAPI / protected context")
         import vosk, sherpa_onnx, llama_cpp, uvicorn  # noqa: F401
+        import soxr, ctranslate2, faster_whisper, av, tokenizers  # noqa: F401
+        log("Whisper CPU " + str(sorted(ctranslate2.get_supported_compute_types("cpu"))))
 
         if os.name == "nt":
             import sounddevice  # noqa: F401
