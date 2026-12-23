@@ -543,10 +543,6 @@ class Window(QMainWindow):
         compact = self.width() < 1020
         short = self.height() < 675
         self.rail.setFixedWidth(80 if compact else 210)
-        if hasattr(self, "model_actions"):
-            self.model_actions.setDirection(
-                QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight
-            )
         for item in self.nav_text:
             item.setVisible(not compact)
         self.update_rail()
@@ -555,6 +551,8 @@ class Window(QMainWindow):
             pad, 10 if short else 26, pad, 12 if short else 38
         )
         self.layout_right.setSpacing(6 if short else 14 if compact else 19)
+        if hasattr(self, "model_actions"):
+            self.fit_model_actions()
         self.pages[0].setSpacing(5 if short else 13)
         self.state_text.setStyleSheet("font-size:24px" if short else "")
         self.reply.setMinimumHeight(0 if short else 30)
@@ -2484,6 +2482,19 @@ class Window(QMainWindow):
         l.addWidget(row(self.choose_models_button, self.default_models_button, None))
         self.models_ready()
 
+    def fit_model_actions(self):
+        # The wide navigation rail takes back 130 px at 1020. Leave space for
+        # the scroll bar and for the Windows font before the page is polished.
+        margins = self.layout_right.contentsMargins()
+        available = self.width() - self.rail.width() - margins.left() - margins.right() - 32
+        bar = self.model_actions
+        required = bar.spacing() + sum(
+            bar.itemAt(i).widget().sizeHint().width() for i in range(bar.count())
+        )
+        bar.setDirection(
+            QBoxLayout.LeftToRight if available >= max(900, required) else QBoxLayout.TopToBottom
+        )
+
     def remove_model(self, key):
         request_removal(self, key)
 
@@ -2620,6 +2631,7 @@ class Window(QMainWindow):
             if bundled(SPEECH_PACK)
             else "Скачать голосовой набор"
         )
+        self.fit_model_actions()
         for k, b in self.model_buttons.items():
             exists = self.model_available(k)
             b.setText(

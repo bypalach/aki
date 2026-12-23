@@ -4,6 +4,7 @@ import hashlib
 import os
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QFile, Qt, QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QBoxLayout
 
 from aki import model_removal as removal
 from aki.art import STYLE
@@ -379,7 +380,22 @@ def test_models_fit_window(width, height, win, qapp):
         win.width() == width
         and win.stack.widget(9).horizontalScrollBar().maximum() == 0
     )
+    if width == 1020:
+        assert win.model_actions.direction() == QBoxLayout.TopToBottom
     for item in win.model_rows.values():
         assert item.remove.isVisible() and not item.remove.icon().isNull()
         assert item.remove.geometry().right() < item.width()
         assert item.title.width() > 0
+
+
+def test_folders_on_python_311_windows_and_volume_mounts(win, monkeypatch):
+    folder = install(win, RU)
+
+    def unsupported(*args):
+        raise NotImplementedError("Path.is_mount is unavailable on Windows 3.11")
+
+    monkeypatch.setattr(Path, "is_mount", unsupported)
+    assert removal.inspect_copy(win.voice.root, RU).path == folder
+    monkeypatch.setattr(os.path, "ismount", lambda path: path == folder / "am")
+    with pytest.raises(ValueError, match="ссылки"):
+        removal.inspect_copy(win.voice.root, RU)

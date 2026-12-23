@@ -1,5 +1,6 @@
 """Remove only the confirmed local copy of an item from AKI's pinned catalogue."""
 
+import os
 import stat
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -61,7 +62,9 @@ def inspect_copy(root, key, builtin=None):
         if getattr(item, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(UNSAFE)
         if directory:
-            if relative not in folders or path.is_mount():
+            # Path.is_mount() raises NotImplementedError on Windows in
+            # Python 3.11. os.path.ismount supports Windows volume roots.
+            if relative not in folders or os.path.ismount(path):
                 raise ValueError(UNSAFE)
             for child in sorted(path.iterdir()):
                 visit(child)
