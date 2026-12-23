@@ -3,6 +3,8 @@
 import hashlib, json, os, threading, time, re, wave
 import numpy as np
 from contextlib import ExitStack, contextmanager
+from .speech.capture import Capture, Stats
+from .speech.lab import mono
 from .audio_status import Issue, InputError, inventory, classify, denied, audio_session
 from .models import CAT, model_root, valid
 from .russian import spoken
@@ -51,7 +53,7 @@ def selected_device(db, sd, direction):
     return index, rate
 
 
-def microphone(sd, device, rate, block):
+def microphone(sd, device, rate, block, callback=None):
     """Open the selected endpoint, including stereo-only Windows drivers."""
     for channels in (1, 2):
         try:
@@ -60,7 +62,7 @@ def microphone(sd, device, rate, block):
                 samplerate=rate,
                 channels=channels,
                 dtype="float32",
-                blocksize=block,
+                blocksize=block, callback=callback,
             )
         except Exception as exc:
             issue = classify(exc)
@@ -69,11 +71,11 @@ def microphone(sd, device, rate, block):
 
 
 @contextmanager
-def input_stream(sd, device, rate, block=None):
+def input_stream(sd, device, rate, block=None, capture=None):
     with ExitStack() as stack:
         try:
             stream = (
-                microphone(sd, device, rate, block)
+                microphone(sd, device, rate, block, capture.callback if capture else None)
                 if block
                 else sd.InputStream(
                     device=device, samplerate=rate, channels=1, dtype="int16"
@@ -82,7 +84,7 @@ def input_stream(sd, device, rate, block=None):
             opened = stack.enter_context(stream)
         except Exception as exc:
             raise InputError(classify(exc)) from exc
-        yield opened
+        yield capture or opened
 
 
 def read_input(stream, block):
@@ -92,17 +94,9 @@ def read_input(stream, block):
         raise InputError(classify(exc)) from exc
 
 
-def mono(data):
-    # Prefer the stronger channel on stereo devices, including right-only mics.
-    if data.shape[1] == 1:
-        return data[:, 0]
-    return data[:, int(np.argmax(np.mean(data**2, axis=0)))]
-
-
-def resample(x, rate, target=16000):
-    return np.interp(np.arange(0, len(x), rate / target), np.arange(len(x)), x).astype(
-        "f"
-    )
+def resample(x,rate,target=16000):
+    import soxr
+    return soxr.resample(np.asarray(x,dtype="f"),rate,target)
 
 
 def level_percent(peak):
@@ -117,7 +111,7 @@ def spectrum(x):
 DEFAULT_PAUSE_MS = 650
 
 
-def vad(root, pause_ms=DEFAULT_PAUSE_MS):
+def vad(root, pause_ms=DEFAULT_PAUSE_MS, *, minimum=250):
     import sherpa_onnx as so
 
     p = root / "vad.onnx"
@@ -126,6 +120,7 @@ def vad(root, pause_ms=DEFAULT_PAUSE_MS):
     c = so.VadModelConfig()
     c.silero_vad.model = str(p)
     c.silero_vad.min_silence_duration = pause_ms / 1000
+    c.silero_vad.min_speech_duration = minimum / 1000
     c.silero_vad.max_speech_duration = 14
     c.sample_rate = 16000
     return so.VoiceActivityDetector(c, buffer_size_in_seconds=25)
@@ -457,6 +452,7 @@ class Voice:
         self.epoch = 0
         self.synth = None
         self.builtin = package_path(CAT["Silero TTS"].file)
+        self.stats = Stats()
         self.last_speech = 0
         self.manual_until = 0
 
@@ -473,7 +469,7 @@ class Voice:
             raise ValueError("Сначала остановите микрофон.")
         self.stop()
         self.cancel = threading.Event()
-        self.capture = threading.Thread(target=self.listen, args=(mode,), daemon=True)
+        self.capture = threading.Thread(target=self.run_capture, args=(mode,), daemon=True)
         self.capture.start()
 
     def speaker_model(self, mode):
@@ -515,17 +511,43 @@ class Voice:
             return vad(self.root, delay)
         return vad(self.root)
 
+    def run_capture(self,mode):
+        # Refresh PortAudio only outside audio_session. Never retry a privacy
+        # denial or switch from an explicitly selected endpoint to another.
+        try:
+            for delay in (0,1,2,4):
+                if self.cancel.wait(delay):
+                    break
+                if delay:
+                    try:
+                        devices(refresh=True)
+                    except Exception as exc:
+                        self.notify("mic_issue",classify(exc))
+                        continue
+                retry=self.listen(mode, buffered=True)
+                if not retry or mode!="continuous":
+                    break
+        finally:
+            self.notify("mic","off")
+
     @audio_session()
-    def listen(self, mode):
+    def listen(self, mode, *, buffered=False):
         try:
             import sounddevice as sd
 
-            detector = self.speech_detector(mode)
+            streaming=buffered and mode in ("continuous","once","wake_test")
+            if streaming:
+                from .speech.endpoint import Endpoint
+                base=vad(self.root,330,minimum=self.db.get("min_voice_ms",160))
+                detector=Endpoint(base,self.db,self.stats,self.notify,mode)
+            else:
+                detector = self.speech_detector(mode)
             if self.cancel.is_set():
                 return
             device, rate = selected_device(self.db, sd, "input")
             block = round(rate * 512 / 16000)
-            with input_stream(sd, device, rate, block) as stream:
+            capture=Capture(rate,lambda:self.epoch,self.cancel,self.stats) if buffered and mode!="level" else None
+            with input_stream(sd, device, rate, block, capture) as stream:
                 self.notify("mic", mode)
                 if mode == "level":
                     return self.check_input(stream, rate, block)
@@ -588,7 +610,7 @@ class Voice:
                         continue
                     if speaking and mode != "continuous":
                         continue
-                    x = resample(mono(x), rate)[:512]
+                    x = x[:,0] if capture else resample(mono(x), rate)[:512]
                     self.meter(spectrum(x))
                     if not speaking and mode in ("once", "continuous", "probe", "wake_test"):
                         peak = float(np.max(np.abs(x)))
@@ -603,6 +625,8 @@ class Voice:
                             self.notify("voice_step", "SILENCE")
                     detector.accept_waveform(x)
                     if not detector.empty():
+                        self.stats.segment+=1
+                        hit=streaming and detector.front.hit
                         audio = np.asarray(detector.front.samples, dtype="f").copy()
                         detector.pop()
                         if self.cancel.is_set():
@@ -618,7 +642,17 @@ class Voice:
                         # Capture which manual grant applied to this segment.
                         # A shortcut pressed during ASR belongs to the next one.
                         deadline = self.manual_until
+                        started=time.monotonic()
                         result = self.recognize(audio, mode)
+                        self.stats.latency_ms=1000*(time.monotonic()-started)
+                        if hit and not speaking:
+                            result["acoustic_wake"]=True
+                        if capture and time.monotonic()-capture.stamp>REQUEST_SECONDS:
+                            self.notify("voice_step","ASR_TIMEOUT")
+                            follow_until=self.manual_until=0
+                            if mode!="continuous":
+                                break
+                            continue
                         if self.cancel.is_set():
                             break
                         if command_input and segment_epoch != self.epoch:
@@ -674,12 +708,16 @@ class Voice:
         except InputError as e:
             if not self.cancel.is_set():
                 self.notify("mic_issue", e.issue)
+                if e.issue in (Issue.MISSING,Issue.UNAVAILABLE):
+                    self.manual_until=0
+                    return True
         except Exception as e:
             if not self.cancel.is_set():
                 self.notify("error", f"Микрофон • {e}")
                 self.notify("voice_step", "ASR_FAIL")
         finally:
-            self.notify("mic", "off")
+            if not buffered:
+                self.notify("mic", "off")
 
     def check_input(self, stream, rate, block):
         maximum = 0

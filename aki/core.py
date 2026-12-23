@@ -80,6 +80,7 @@ class Engine:
         self._permit = None
         self.sleeping = False
         self.dialogue = Dialogue()
+        self.music_until = 0.0
         self.origin = "local"
         self.direct_request = False
         self.last_ok = False
@@ -152,6 +153,7 @@ class Engine:
         self.sleeping = value
         if value:
             self.dialogue.refs.clear()
+            self.music_until = 0.0
         return "Спящий режим." if value else "Слушаю."
 
     def register(
@@ -192,10 +194,22 @@ class Engine:
         scenario = self.skills.get("scenario")
         if scenario and scenario.pattern.fullmatch(clean(raw)):
             return raw
+        # Only remove these markers at the beginning, never inside an argument.
+        raw = re.sub(
+            r"^(?:так|слушай|ну вот|будь добр[а]?|будь любез(?:ен|на))[, ]+"
+            r"(?=(?:можешь|сможешь|давай|открой|запусти|зайди|скажи|подскажи|"
+            r"поставь|установи|включи|закрой|не|пожалуйста)\b)",
+            "",
+            raw,
+            flags=re.I,
+        )
         return spoken_request(raw)
 
     def match(self, s):
         s = clean(self._request(s))
+        # Explicit refusal also wins over a user-defined scenario trigger.
+        if re.match(r"^(?:но )?не (?:откр|включ|закр|выключ|запус)", s):
+            return None, None
         # The generic app launcher also matches "включи …". Named skills
         # registered later (in particular the consent-gated recorder) take priority.
         fallback = None, None
@@ -317,7 +331,51 @@ class Engine:
         s = activate(s, True)
         if self.sleeping and clean(s) not in ("проснись", "пробудись"):
             return ""
+        direct_voice = source == "voice" and not depth
+        if direct_voice:
+            seconds = self.db.get("dialog_seconds", 0)
+            dialog = type(seconds) is int and 3 <= seconds <= 30
+            pending, self.music_until = self.music_until, 0.0
+            if dialog and self.dialogue.get(source).site == "youtube":
+                request = clean(self._request(s))
+                if request in ("найди там музыку", "поищи там музыку"):
+                    self.music_until = time.monotonic() + seconds
+                    self.last_ok = False
+                    trace(self.db, "CLARIFY")
+                    return "Какую именно?"
+                if pending > time.monotonic() and re.fullmatch(
+                    r"(?:что[- ]нибудь )?(?:спокойное|веселое|энергичное|тихое|для сна|для работы|для учебы)",
+                    request,
+                ):
+                    s = "найди там музыку " + request
+
+            # A spoken revision is one proposal. Never execute the first target.
+            revision = re.fullmatch(
+                r"(открой|запусти) ([а-яa-z]+)[, ]+(?:нет|точнее|то есть)[, ]+"
+                r"(?:(?:открой|запусти) )?([а-яa-z]+)",
+                clean(self._request(s)),
+            )
+            if revision:
+                from .catalog import NAMES
+
+                known = set(NAMES) | set(NAMES.values())
+                if revision[2] not in known or revision[3] not in known:
+                    self.last_ok = False
+                    return "Уточните название программы."
+                return self._corrected(s, revision[1] + " " + revision[3])
         parts = self.split_sequence(s, source)
+        if direct_voice and len(parts) == 1:
+            original, _ = self.match(parts[0])
+            if original and original.name == "app":
+                from .speech.corrections import resolve
+
+                try:
+                    target = resolve(self.db, parts[0])
+                except ValueError:
+                    self.last_ok = False
+                    return "Проверьте словарь исправлений."
+                if target:
+                    return self._corrected(s, target)
         if len(parts) > 10:
             return "Слишком много действий."
         replies = []
@@ -343,6 +401,23 @@ class Engine:
                 )
                 break
         return "\n".join(filter(None, replies))
+
+    def _corrected(self, original, target):
+        self.last_ok = False
+        skill, _ = self.match(target)
+        if (
+            not skill
+            or skill.name != "app"
+            or len(self.split_sequence(target, "voice")) != 1
+        ):
+            return "Уточните название программы."
+        if self.cancelled() or not self.confirm(
+            2, f"Распознано • {original}\nВыполнить • {target}?"
+        ):
+            return "Отменено."
+        if self.cancelled():
+            return "Отменено."
+        return self.single(target, "voice", 0)
 
     def single(self, s, source, depth):
         self.origin = source

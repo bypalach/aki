@@ -12,6 +12,10 @@ from . import windows
 
 NAMES = {
     **windows.ALIASES,
+    "дискорде": "discord",
+    "дискордом": "discord",
+    "стиме": "steam",
+    "телеграме": "telegram",
     "дискорда": "discord",
     "дис корд": "discord",
     "дискор": "discord",
@@ -259,6 +263,14 @@ class Catalog:
 def install(e):
     e.catalog = Catalog(e)
     e.register(
+        "close_app_window",
+        r"закрой (?:окно )?(дискорд|дискорда|discord|стим|стима|steam|телеграм|телеграма|telegram|хром|хрома|chrome|firefox|spotify)",
+        lambda target: _close_window(e, target),
+        "Закрой Дискорд",
+        2,
+        prepare=_close_target,
+    )
+    e.register(
         "apps_refresh",
         r"(?:обнови|пересканируй) (?:список|каталог) (?:установленных )?(?:программ|приложений)",
         e.catalog.reload,
@@ -272,3 +284,25 @@ def install(e):
         "Выбери номер два",
         remote=False,
     )
+
+
+def _close_target(match):
+    from .window_actions import visible
+
+    name = NAMES.get(match[1], match[1])
+    candidates = [item for item in visible() if item.exe == name]
+    if len(candidates) != 1:
+        raise Clarify("Нужно ровно одно видимое окно программы. Уточните выбор.")
+    target = candidates[0]
+    return (
+        f"Закрыть окно {target.exe} (PID {target.pid})?\n{target.title[:140]}",
+        target,
+    )
+
+
+def _close_window(engine, target):
+    from .window_actions import deliver
+
+    # The shared window dispatcher checks focus, handle, PID and title after
+    # confirmation and cancels if any changed. Never terminate a process.
+    return deliver(engine, "window", "close", (18, 115), target)
