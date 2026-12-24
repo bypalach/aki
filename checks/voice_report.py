@@ -11,12 +11,13 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from aki import diagnostics, window_actions
 from aki.storage import Store
+from checks.pcm_input import callback_driver
 from aki.voice import resample
 from aki.voice_log import phrase_rows
 from checks.voice_routes import blocks
@@ -35,9 +36,7 @@ def verify(root):
     app = QApplication.instance() or QApplication([])
     target = window_actions.Target(77, 101, "Домой", "discord", "Chrome_WidgetWin_1")
     other = window_actions.Target(88, 102, "Discord", "chrome", "Chrome_WidgetWin_1")
-    driver = MagicMock()
-    driver.query_devices.return_value = {"default_samplerate": 16000}
-    stream = driver.InputStream.return_value.__enter__.return_value
+    driver, stream = callback_driver()
     with (
         TemporaryDirectory() as tmp,
         closing(Store(tmp)) as db,
@@ -59,7 +58,8 @@ def verify(root):
         w = Window(db, boot=False)
         w.show()
         v = w.voice
-        v.root = v.rec.root = root
+        v.root = v.rec.root = v.pool.root = root
+        db.set("stt_primary","vosk")
         v.builtin = root / "v4_ru.pt"
         w.transcripts.rec.root = root
         w.profile.load = Mock(side_effect=reject)

@@ -29,14 +29,16 @@ class Stats:
 class Capture:
     """Drop oldest on saturation. Never cross a generation or a dropped frame."""
 
-    def __init__(self, rate, epoch, cancel, stats, capacity=63):
+    def __init__(self, rate, epoch, cancel, stats, capacity=63, *, playback=None):
         self.queue = Queue(capacity)
         self.rate = stats.rate = rate
         self.epoch = epoch
         self.cancel = cancel
         self.stats = stats
         self.sequence = self.last = 0
-        self.stamp = monotonic()
+        self.playback = playback
+        self.speaking = False
+        self.stamp = self.frame_start = monotonic()
         self.reset()
 
     def reset(self):
@@ -50,10 +52,21 @@ class Capture:
 
     def callback(self, data, frames, timing, status):
         self.sequence += 1
+        stamp = monotonic()
+        # PortAudio reports ADC time in its own clock domain. Transfer only
+        # the relative age, and fall back to the packet duration on fake/
+        # incomplete clocks (common on Windows shared devices).
+        age = (
+            timing.currentTime - timing.inputBufferAdcTime if timing is not None else 0
+        )
+        if not 0 < age <= 1:
+            age = frames / self.rate
         packet = (
             self.sequence,
             self.epoch(),
-            monotonic(),
+            stamp,
+            stamp - age,
+            self.playback() if self.playback else False,
             bool(status.input_overflow),
             data.copy(),
         )
@@ -74,24 +87,39 @@ class Capture:
             if self.cancel.is_set():
                 raise InterruptedError()
             try:
-                seq, generation, stamp, gap, data = self.queue.get(timeout=0.75)
+                seq, generation, stamp, adc, speaking, gap, data = self.queue.get(
+                    timeout=0.75
+                )
             except Empty:
                 raise OSError("device disconnected") from None
             self.stats.queued = self.queue.qsize()
             skipped = seq - self.last - 1
             self.last = seq
+            # The consumer may have been asleep in get() across stop(), TTS
+            # or a hotkey. Do not keep waiting for an obsolete generation.
+            if self.generation != self.epoch():
+                self.reset()
             if generation != self.generation:
                 continue
             if skipped or gap or monotonic() - stamp > 2:
                 self.stats.lost += skipped + 1
                 self.reset()
                 return None, True
+            if speaking != self.speaking:
+                self.reset()
+                self.speaking = speaking
             self.stamp = stamp
             samples = mono(data)
             if self.converter:
                 samples = self.converter.resample_chunk(samples)
             self.tail = np.concatenate((self.tail, samples))
+            delayed = self.converter.delay() if self.converter else 0
+            self._next_frame = (
+                adc + len(data) / self.rate - (delayed + len(self.tail)) / RATE
+            )
         x, self.tail = self.tail[:FRAME], self.tail[FRAME:]
+        self.frame_start = self._next_frame
+        self._next_frame += FRAME / RATE
         return np.clip(x, -1, 1)[:, None], False
 
 

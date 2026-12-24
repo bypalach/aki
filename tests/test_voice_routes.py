@@ -101,11 +101,15 @@ def test_unknown_voice_never_becomes_chat_but_typing_still_can(window, qtbot):
     assert "[CHAT]" in diagnostics.report(w.db)
 
 
-def fake_input(w, monkeypatch, results):
+def fake_input(w, monkeypatch, results, *, live=False):
     """Run the capture worker synchronously against synthetic VAD segments."""
     driver = MagicMock()
     driver.query_devices.return_value = {"default_samplerate": 16000}
     stream = driver.InputStream.return_value.__enter__.return_value
+    if live:
+        from checks.pcm_input import callback_driver
+
+        driver, stream = callback_driver()
     stream.read.return_value = (np.full((512, 1), 0.1, dtype="f"), False)
     detector = MagicMock()
     detector.empty.return_value = False
@@ -114,6 +118,11 @@ def fake_input(w, monkeypatch, results):
     monkeypatch.setattr("aki.audio_status.denied", lambda: False)
     monkeypatch.setitem(sys.modules, "sounddevice", driver)
     monkeypatch.setattr("aki.ui.valid", lambda *args, **kw: True)
+    if live:
+        # Real callback/worker, scripted utterances instead of an installed model.
+        detector.front.hit = detector.front.only_wake = False
+        monkeypatch.setattr("aki.voice.vad", lambda *args, **kwargs: detector)
+        monkeypatch.setattr("aki.speech.endpoint.Endpoint", lambda *args: detector)
     monkeypatch.setattr(w.voice, "speech_detector", lambda _: detector)
     w.voice.rec.decode = Mock(side_effect=results)
     return stream
@@ -324,7 +333,7 @@ def test_background_without_speaker_model_then_restore_owner(
         phrase("аки", frames=20),
         phrase("который час", owner=1),
     ]
-    stream = fake_input(w, monkeypatch, readings)
+    stream = fake_input(w, monkeypatch, readings, live=True)
 
     def consume(n):
         if w.voice.rec.decode.call_count == len(readings):

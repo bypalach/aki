@@ -1,5 +1,6 @@
 """Speaker verification with Windows per-user DPAPI protection."""
 
+import hashlib
 import stat
 
 import numpy as np
@@ -67,6 +68,10 @@ class Profile:
         self.path = db.root / "owner.dpapi"
         self.samples = []
 
+    def _entropy(self):
+        # Owner profiles keep the exact DPAPI format from previous versions.
+        return None
+
     def discard_samples(self):
         """Abandon a partial re-enrollment without deleting the current owner."""
         self.samples.clear()
@@ -105,7 +110,7 @@ class Profile:
         protected = win32crypt.CryptProtectData(
             payload,
             "AKI",
-            None,
+            self._entropy(),
             None,
             None,
             1,
@@ -173,7 +178,9 @@ class Profile:
                 "Голосовой профиль недоступен. Проверьте установку AKI и Windows DPAPI. Запишите образцы заново только при необходимости.",
             ) from None
         try:
-            data = win32crypt.CryptUnprotectData(encrypted, None, None, None, 1)[1]
+            data = win32crypt.CryptUnprotectData(
+                encrypted, self._entropy(), None, None, 1
+            )[1]
         except Exception:  # noqa: BLE001 — never expose provider diagnostics
             # Windows may report the same error for corrupt data or a different
             # account. Do not show raw exceptions or overwrite either profile.
@@ -238,6 +245,8 @@ class Profile:
 
     @staticmethod
     def confident(result):
+        if result.get("backend") in ("giga", "small", "medium", "large-v3-turbo"):
+            return result.get("signal_ok") is True and bool(result.get("text"))
         words = result.get("result")
         if not isinstance(words, (list, tuple)) or not words:
             return False
@@ -328,7 +337,9 @@ class Profile:
         return f"{x.size / 16000:.1f} с  •  {quality} {owner} {wake} {clarity}"
 
     def wake_text(self, result):
-        text = result.get("text", "").strip()
+        from .speech.corrections import split_wake
+
+        text = split_wake(result.get("text", "").strip())
         if self.db.get("okay", False) and (text == "окей" or text.startswith("окей ")):
             return "аки" + text[4:]
         return text
@@ -349,9 +360,116 @@ class Profile:
         if not command or asleep and clean(command) not in ("проснись", "пробудись"):
             return ""
         if require_owner or self.db.get("verify", True):
-            self.verify_speaker(result, indicator)
+            try:
+                self.verify_speaker(result, indicator)
+            except VoiceError as exc:
+                # Keep manual, remote, follow-up, sleep and error paths owner-only.
+                if (
+                    exc.code != "MISMATCH"
+                    or require_owner
+                    or manual
+                    or asleep
+                    or not WAKE.match(text)
+                    or clean(command) not in GUEST_COMMANDS
+                    or result.get("discord_command")
+                    or not self.confident(result)
+                    or not guest_match(self.db, result, indicator)
+                ):
+                    raise
+                result["guest"] = True
+                return clean(command)
         if not self.confident(result):
             raise VoiceError(
                 "UNCLEAR", "Не уверен, что правильно расслышал. Повторите."
             )
         return command
+
+
+GUEST_COMMANDS = frozenset(
+    ("время", "который час", "сколько сейчас времени", "какая сегодня дата", "дата")
+)
+GUEST_SLOTS = range(1, 5)
+
+
+class GuestProfile(Profile):
+    """Explicitly enrolled secondary speakers. Never interchangeable with the owner."""
+
+    def __init__(self, db, slot):
+        if type(slot) is not int or slot not in GUEST_SLOTS:
+            raise ValueError("Выберите номер дополнительного профиля.")
+        super().__init__(db)
+        self.slot = slot
+        self.path = db.root / f"guest-{slot}.dpapi"
+        self.key = f"guest_profile_{slot}"
+
+    def _entropy(self):
+        # Slot + current encrypted owner blob prevents swapping slots or copying
+        # a guest file over owner.dpapi. Re-enrollment invalidates prior grants.
+        owner = Profile(self.db)
+        if owner.load().size != WESPEAKER_DIM:
+            raise VoiceError(
+                "PROFILE", "Дополнительным голосам нужен владелец WeSpeaker."
+            )
+        with owner.path.open("rb") as stream:
+            binding = hashlib.sha256(stream.read(16385)).digest()
+        return self.key.encode("ascii") + binding
+
+    def settings(self):
+        item = self.db.get(self.key, {})
+        threshold = item.get("threshold") if isinstance(item, dict) else None
+        if type(threshold) is not int or not DEFAULT_THRESHOLD <= threshold <= 95:
+            return False, DEFAULT_THRESHOLD
+        return item.get("enabled") is True, threshold
+
+    def configure(self, enabled, threshold):
+        if type(threshold) is not int or not DEFAULT_THRESHOLD <= threshold <= 95:
+            raise ValueError("Проверьте порог дополнительного профиля.")
+        if type(enabled) is not bool:
+            raise ValueError("Проверьте состояние дополнительного профиля.")
+        if enabled:
+            if not self.db.get("verify", True):
+                raise ValueError("Сначала включите проверку владельца.")
+            if self.load().size != WESPEAKER_DIM:
+                raise ValueError("Проверьте дополнительный профиль WeSpeaker.")
+        self.db.set(self.key, {"enabled": enabled, "threshold": threshold})
+
+    def enroll(self, x, result):
+        if self.present():
+            raise ValueError("Этот номер уже занят. Выберите свободный профиль.")
+        if unit(result.get("spk")).size != WESPEAKER_DIM:
+            raise ValueError("Запишите образец WeSpeaker.")
+        if not self.samples:
+            self._entropy()
+            self.configure(False, DEFAULT_THRESHOLD)
+        return super().enroll(x, result)
+
+    def reset(self):
+        self.configure(False, DEFAULT_THRESHOLD)
+        super().reset()
+
+
+def guest_match(db, result, indicator):
+    """Only called on a confident, explicitly addressed, allowlisted query."""
+    minimum = db.get("threshold", DEFAULT_THRESHOLD)
+    if type(minimum) is not int or not 30 <= minimum <= 95:
+        return False
+    candidate = unit(result.get("spk"))
+    if candidate.size != WESPEAKER_DIM:
+        return False
+    for slot in GUEST_SLOTS:
+        guest = GuestProfile(db, slot)
+        enabled, threshold = guest.settings()
+        if not enabled:
+            continue
+        try:
+            reference = guest.load(noisy=bool(result.get("broadband")))
+        except VoiceError:
+            # A broken or expired guest slot grants nothing.
+            continue
+        if reference.shape != candidate.shape:
+            continue
+        level = min(100, max(0, int(float(reference @ candidate) * 100 + 1e-5)))
+        if level >= max(threshold, minimum):
+            indicator(level)
+            return True
+    return False

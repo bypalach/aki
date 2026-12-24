@@ -557,6 +557,9 @@ class Voice:
             return vad(self.root, delay)
         return vad(self.root)
 
+    def playback_active(self):
+        return self.playing.is_set() or time.monotonic() - self.last_speech < 0.4
+
     def run_capture(self, mode):
         # Refresh PortAudio only outside audio_session. Never retry a privacy
         # denial or switch from an explicitly selected endpoint to another.
@@ -594,7 +597,13 @@ class Voice:
             device, rate = selected_device(self.db, sd, "input")
             block = round(rate * 512 / 16000)
             capture = (
-                Capture(rate, lambda: self.epoch, self.cancel, self.stats)
+                Capture(
+                    rate,
+                    lambda: self.epoch,
+                    self.cancel,
+                    self.stats,
+                    playback=self.playback_active,
+                )
                 if buffered and mode != "level"
                 else None
             )
@@ -639,15 +648,12 @@ class Voice:
                     x, overflow = read_input(stream, block)
                     if command_input and segment_epoch != self.epoch:
                         continue
-                    speaking = (
-                        self.playing.is_set()
-                        or time.monotonic() - self.last_speech < 0.4
-                    )
+                    speaking = capture.speaking if capture else self.playback_active()
                     if overflow or speaking != overlap:
                         detector.reset()
                         overlap = speaking
                         if overflow:
-                            self.manual_until = 0
+                            self.dialog_until = self.manual_until = 0
                         if follow_until:
                             self.notify("voice_step", "EXPIRED")
                         if (
@@ -809,7 +815,7 @@ class Voice:
             if not self.cancel.is_set():
                 self.notify("mic_issue", e.issue)
                 if e.issue in (Issue.MISSING, Issue.UNAVAILABLE):
-                    self.manual_until = 0
+                    self.dialog_until = self.manual_until = 0
                     return True
         except Exception as e:
             if not self.cancel.is_set():

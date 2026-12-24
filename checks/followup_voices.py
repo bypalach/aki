@@ -9,12 +9,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from aki.profile import references, sample_vectors
 from aki.storage import Store
+from checks.pcm_input import callback_driver
 from aki.voice import resample, vad
 from checks.voice_timing import segment
 from checks.wake_pipeline import ENROLLMENT, VOICES
@@ -25,10 +26,7 @@ def blocks(samples, drained):
         yield samples[start : start + 512, None], False
     drained.set()
     # Remain connected until the UI switches the input off.
-    import time
-
     while True:
-        time.sleep(0.032)
         yield np.zeros((512, 1), dtype="f"), False
 
 
@@ -85,7 +83,8 @@ def check(models, speakers, *, any_voice=False, long_question=False):
         window.submit = Mock()
         window.engine.ai.load = Mock(side_effect=AssertionError("Unexpected Qwen"))
         voice = window.voice
-        voice.root = voice.rec.root = models
+        voice.root = voice.rec.root = voice.pool.root = models
+        db.set("stt_primary","vosk")
         voice.builtin = models / "v4_ru.pt"
         detector = vad(models)
 
@@ -96,9 +95,7 @@ def check(models, speakers, *, any_voice=False, long_question=False):
             x, _ = segment(detector, say(text))
             return sample_vectors(voice.rec.decode(x, enrollment=True))
 
-        driver = MagicMock()
-        driver.query_devices.return_value = {"default_samplerate": 16000}
-        stream = driver.InputStream.return_value.__enter__.return_value
+        driver, stream = callback_driver()
         if any_voice:
             window.any_voice.click()
             assert not db.get("verify", True)

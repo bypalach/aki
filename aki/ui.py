@@ -219,6 +219,7 @@ class Window(QMainWindow):
         self.stopped_turn = -1
         self.live_span = None
         self.quitting = False
+        self.speech_tool = None
         self.voice_offer = None
         self.pending_voice_preference = None
         self.tray = None
@@ -1375,7 +1376,38 @@ class Window(QMainWindow):
             "«Расскажи мне, пожалуйста, какие задачи мне нужно выполнить сегодня утром».",
         )[index]
 
+    def speech_dialog(self, tool, tab=0):
+        """Keep setup, calibration, drafts and voice commands mutually exclusive."""
+        from .model_ui import _busy
+
+        if self.speech_tool is not None:
+            return
+        if message := _busy(self, GIGA):
+            return self.error(message)
+        if self.voice.playing.is_set() or (self.voice.capture and self.voice.capture.is_alive()):
+            return self.error("Сначала остановите прослушивание и озвучку.")
+        if tool == "whisper":
+            from .speech.whisper_ui import WhisperDialog
+            dialog = WhisperDialog(self)
+        elif tool == "dictionary":
+            from .speech.dictionary_ui import DictionaryDialog
+            dialog = DictionaryDialog(self)
+        elif tool == "users":
+            from .speech.users_ui import UsersDialog
+            dialog = UsersDialog(self)
+        else:
+            from .speech.lab_ui import LabDialog
+            dialog = LabDialog(self)
+            dialog.tabs.setCurrentIndex(tab)
+        self.speech_tool = dialog
+        try:
+            dialog.exec()
+        finally:
+            self.speech_tool = None
+
     def toggle_mic(self, mode="once"):
+        if self.speech_tool is not None:
+            return self.error("Сначала закройте окно настройки голоса.")
         if (self.removing_model in MIC_MODELS or self.removing_model=="Whisper") and self.microphone == "off":
             return self.error("Дождитесь окончания удаления голосовой модели.")
         if self.transcripts.mic_ticket is not None:
@@ -1472,6 +1504,11 @@ class Window(QMainWindow):
     def quit(self):
         if self.quitting:
             return
+        if self.speech_tool is not None:
+            self.speech_tool.reject()
+            if self.speech_tool is not None and self.speech_tool.isVisible():
+                QTimer.singleShot(200,self,self.quit)
+                return
         self.quitting = True
         self.transcripts.stop()
         self.capture_timer.stop()
@@ -1952,6 +1989,15 @@ class Window(QMainWindow):
             "Диагностика · " + diag.line("MIC_OFF"), "muted", True
         )
         l.addWidget(self.voice_diagnostic)
+        self.voice_center = button("Настроить голос", lambda: self.speech_dialog("lab"), "action")
+        self.calibration_button = button("Калибровка", lambda: self.speech_dialog("lab",3), "chip")
+        self.lab_button = button("Проверить речь", lambda: self.speech_dialog("lab",2), "chip")
+        l.addWidget(row(self.voice_center,self.calibration_button,self.lab_button,None))
+        l.addWidget(row(
+            button("Словарь исправлений",lambda: self.speech_dialog("dictionary"),"chip"),
+            button("Дополнительные голоса",lambda: self.speech_dialog("users"),"chip"),
+            None,
+        ))
         l.addWidget(
             row(
                 button(
@@ -2458,6 +2504,8 @@ class Window(QMainWindow):
                 True,
             )
         )
+        self.whisper_button=button("Whisper · установить или импортировать", lambda:self.speech_dialog("whisper"),"chip")
+        l.addWidget(row(self.whisper_button,None))
         self.model_buttons = {}
         self.remove_buttons = {}
         self.model_rows = {}

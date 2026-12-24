@@ -1,5 +1,12 @@
 name: AKI Windows x64
 on:
+  push:
+    branches: [feature/aki-voice-020]
+    paths:
+      - ".github/workflows/windows.yml"
+      - "installer/**"
+      - "aki/**"
+      - "requirements-win311.txt"
   workflow_dispatch:
     inputs:
       youtube_probe:
@@ -101,7 +108,7 @@ jobs:
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
           .\.venv-build\Scripts\python.exe -m checks.windows_installer --disposable-account --published-0111
       - name: Upgrade the published 0.1.12 installation and verify rollback with a synthetic DPAPI profile
-        if: inputs.upgrade_0112
+        if: inputs.upgrade_0112 || github.event_name == 'push'
         shell: pwsh
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable runner.' }
@@ -137,7 +144,9 @@ jobs:
           $Engine = Get-Content .\requirements-win311.txt | Where-Object { $_ -match '^llama-cpp-python @ .*0\.3\.38\.tar\.gz#' }
           if (-not $Engine) { throw 'Expected the same engine version' }
           $Old = $Old | ForEach-Object { if ($_ -match '^llama-cpp-python @ ') { $Engine } else { $_ } }
-          $Current = Get-Content .\requirements-win311.txt | Where-Object { $_ -notmatch '^(pymorphy3(-dicts-ru)?|dawg2-python)==' }
+          # Compare all shared pins, excluding only explicitly added packages.
+          $Added = '^(pymorphy3(-dicts-ru)?|dawg2-python|av|ctranslate2|faster-whisper|flatbuffers|hf-xet|httpcore2|httpx2|huggingface_hub|onnxruntime|protobuf|PyYAML|soxr|tokenizers|truststore)=='
+          $Current = Get-Content .\requirements-win311.txt | Where-Object { $_ -notmatch $Added }
           if (Compare-Object $Old $Current) { throw 'Baseline dependencies differ' }
           Push-Location baseline
           try {

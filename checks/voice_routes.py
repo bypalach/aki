@@ -6,12 +6,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from aki.profile import references, sample_vectors
 from aki.storage import Store
+from checks.pcm_input import callback_driver
 from aki.voice import resample, vad
 from checks.wake_pipeline import ENROLLMENT
 
@@ -22,7 +23,6 @@ def blocks(data):
     # The device stays connected until the user actually switches listening off.
     silence = np.zeros((512, 1), dtype="f")
     while True:
-        time.sleep(512 / 16000)
         yield silence, False
 
 
@@ -39,7 +39,8 @@ def verify(root, review=False):
         w = Window(db, boot=False)
         w.show()
         v = w.voice
-        v.root = v.rec.root = root
+        v.root = v.rec.root = v.pool.root = root
+        db.set("stt_primary","vosk")
         v.builtin = root / "v4_ru.pt"
         w.transcripts.rec.root = root
         detector = vad(root)
@@ -62,9 +63,7 @@ def verify(root, review=False):
         w.profile.load = lambda noisy=False: pair[int(noisy)]
         w.engine.ai.load = Mock(side_effect=AssertionError("Unexpected Qwen"))
         w.engine.desktop.app = Mock(return_value="Notepad")
-        driver = MagicMock()
-        driver.query_devices.return_value = {"default_samplerate": 16000}
-        stream = driver.InputStream.return_value.__enter__.return_value
+        driver, stream = callback_driver()
         trials = [
             ("ONCE", ["Который час?"], "CLOCK"),
             ("ONCE", ["Открой Блокнот"], "APP"),

@@ -32,9 +32,15 @@ def adapters():
     """Show only active LAN interfaces. Avoid making a VPN/VM the first choice."""
     import psutil
 
-    stats = psutil.net_if_stats()
+    try:
+        stats = psutil.net_if_stats()
+        interfaces = psutil.net_if_addrs()
+    except (OSError, psutil.Error):
+        # Missing permissions for optional remote control must not prevent
+        # local text, voice or offline setup from starting.
+        return []
     found = {}
-    for name, items in psutil.net_if_addrs().items():
+    for name, items in interfaces.items():
         if name in stats and not stats[name].isup:
             continue
         virtual = bool(
