@@ -43,8 +43,9 @@ def voiced_frames(x):
     )
 
 
-def alternative(voice, key, x, mode):
+def alternative(voice, key, x, mode, speaker_audio=None):
     raw = voice.pool.transcribe(key, x)
+    x = x if speaker_audio is None else speaker_audio
     frames = voiced_frames(x)
     result = {
         "backend": key,

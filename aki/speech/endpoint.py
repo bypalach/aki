@@ -20,6 +20,12 @@ class Segment:
     left: int
     hit: bool
     only_wake: bool = False
+    confirm_only: bool = False
+    score: float = 0.0
+
+    def speaker_samples(self):
+        """The enrolled interval excludes pre/post-roll retained for STT."""
+        return self.samples[self.start - self.left : self.end - self.left]
 
 
 class Endpoint:
@@ -40,6 +46,7 @@ class Endpoint:
         self.ring.clear()
         self.wake.reset()
         self.hit = self.snapshot = None
+        self.post_hit = []
         self.front = self.pending = None
         self.until = 0
         self.active = False
@@ -85,7 +92,9 @@ class Endpoint:
                     (prev.samples, np.zeros(max(0, diff), "f"), padded[max(0, -diff) :])
                 )
                 start, left, hit = prev.start, prev.left, prev.hit
-        self.pending = Segment(padded, start, end, left, hit)
+        self.pending = Segment(
+            padded, start, end, left, hit, score=self.stats.wake_score if hit else 0.0
+        )
         duration = (end - start) / RATE
         pause = self.pause
         if self.adapt:
@@ -96,28 +105,55 @@ class Endpoint:
         self.until = end + pause * 16
 
     def _isolated(self, now):
-        """Recover a short word missed by Silero. Never issue this as command audio."""
-        if self.hit is None or now - self.hit < _WAKE_WAIT or self.active:
+        """Recover a Silero miss. Never authorize a command from the template alone."""
+        if self.hit is None or self.active or self.snapshot is None:
+            self.post_hit.clear()
             return
-        if self.pending is not None or self.front is not None:
+        if now > self.hit:
+            self.post_hit.append(self.ring.blocks[-1])
+        # Do not cut a single word out of a longer conversation or wait
+        # indefinitely for a pause. All audio here is private to this hit.
+        if now - self.hit > 2 * RATE:
+            self.hit = self.snapshot = None
+            self.post_hit.clear()
             return
-        if self.snapshot is None:
-            # Continued speech gave Silero extra time to confirm its onset.
-            if now - self.hit > _ONSET_LAG:
-                self.hit = None
+        if (
+            now - self.hit < _WAKE_WAIT
+            or self.pending is not None
+            or self.front is not None
+        ):
             return
-        # A delayed VAD start or further audible speech must not be cut off.
         quiet = self.ring.window(now - 3200, now)
-        level = np.sqrt(np.mean(quiet**2))
-        if level <= max(0.002, 0.10 * np.max(np.abs(self.snapshot))):
-            left = self.hit - len(self.snapshot)
-            audio = np.concatenate(
-                (self.snapshot, self.ring.window(self.hit, self.hit + 1600))
+        threshold = max(0.002, 0.10 * float(np.max(np.abs(self.snapshot))))
+        if np.sqrt(np.mean(quiet**2)) > threshold:
+            return
+        left = self.hit - len(self.snapshot)
+        tail = np.concatenate(self.post_hit)
+        # Keep the next word when the user spoke through the detection
+        # point. Unlike normal Silero endpoints, require a UI confirmation.
+        extended = now - self.hit > _WAKE_WAIT + len(self.ring.blocks[-1])
+        end = now - 3200 if extended else self.hit
+        # A stuck input followed by zeros must not qualify as ongoing speech.
+        if extended and np.std(tail[: end - self.hit - 512]) < 0.0003:
+            self.hit = self.snapshot = None
+            self.post_hit.clear()
+            return
+        audio = np.concatenate((self.snapshot, tail[: end - self.hit + 1600]))
+        self._publish(
+            Segment(
+                audio,
+                left,
+                end,
+                left,
+                True,
+                only_wake=not extended,
+                confirm_only=extended,
+                score=self.stats.wake_score,
             )
-            self._publish(Segment(audio, left, self.hit, left, True, only_wake=True))
-            self.ring.used = left + len(audio)
-            self.hit = None
-        self.snapshot = None
+        )
+        self.ring.used = left + len(audio)
+        self.hit = self.snapshot = None
+        self.post_hit.clear()
 
     def accept_waveform(self, x):
         self.ring.append(x)
@@ -125,6 +161,7 @@ class Endpoint:
         if self.suppress:
             self.hit = self.snapshot = None
         elif score := self.wake.feed(x):
+            self.post_hit.clear()
             self.stats.wake_score = score
             self.hit = now
             self.snapshot = self.ring.window(

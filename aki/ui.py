@@ -32,7 +32,14 @@ from PySide6.QtWidgets import (
     QFrame,
 )
 from .art import Core, Floating, MicLight, VoiceBars, icon, state_caption
-from .motion import CommandLine, MotionButton, MotionLabel, PageStack, PreferenceSwitch, RailLight
+from .motion import (
+    CommandLine,
+    MotionButton,
+    MotionLabel,
+    PageStack,
+    PreferenceSwitch,
+    RailLight,
+)
 from .core import WAKE, clean, activate
 from . import diagnostics as diag
 from .storage import Store, SECRET
@@ -725,12 +732,21 @@ class Window(QMainWindow):
             self.engine.partial = None
             self.write_answer(answer, True)
             self.set_state("Ожидание")
-            conversation=0
-            if source=="voice" and self.microphone=="continuous" and not self.engine.sleeping and not self.engine.cancel.is_set():
-                seconds=self.db.get("dialog_seconds",0)
-                if type(seconds) is int and 3<=seconds<=30 and self.db.get("verify",True):
-                    conversation=seconds
-                    self.voice.invite(seconds)
+            conversation = 0
+            if (
+                source == "voice"
+                and self.microphone == "continuous"
+                and not self.engine.sleeping
+                and not self.engine.cancel.is_set()
+            ):
+                seconds = self.db.get("dialog_seconds", 0)
+                if (
+                    type(seconds) is int
+                    and 3 <= seconds <= 30
+                    and self.db.get("verify", True)
+                ):
+                    conversation = seconds
+
             if (
                 (
                     self.voice.speech_enabled()
@@ -742,13 +758,16 @@ class Window(QMainWindow):
             ):
                 if self.voice.can_speak():
                     if conversation:
-                        self.voice.speak(answer,conversation=conversation)
+                        self.voice.speak(answer, conversation=conversation)
+                        conversation = 0
                     else:
                         self.voice.speak(answer)
                 elif immediate.startswith("прочитай"):
                     self.error(
                         "Для чтения вслух установите Silero TTS или выберите голос Windows."
                     )
+            if conversation:
+                self.voice.invite(conversation)
             self.refresh()
 
         def perform():
@@ -834,8 +853,8 @@ class Window(QMainWindow):
         paused = self.listen_start.isChecked() and self.db.get("hard_mute", False)
         self.start_hint.setText(
             "Фоновый запуск приостановлен. Чтобы разрешить его, нажмите «По имени в фоне» на главной."
-            if paused else
-            "Полное отключение микрофона сохраняется и после перезапуска. Для возобновления нажмите «По имени в фоне» на главной."
+            if paused
+            else "Полное отключение микрофона сохраняется и после перезапуска. Для возобновления нажмите «По имени в фоне» на главной."
         )
 
     def toggle_background(self):
@@ -920,9 +939,9 @@ class Window(QMainWindow):
 
     @Slot(str, object)
     def event_received(self, key, value):
-        if key=="dialog_open":
+        if key == "dialog_open":
             self.voice_step("DIALOG")
-            QTimer.singleShot(value*1000,self, self.expire_dialog)
+            QTimer.singleShot(value * 1000, self, self.expire_dialog)
         elif key == "voice_journal":
             self.refresh_events()
         elif key == "voice_step":
@@ -972,9 +991,9 @@ class Window(QMainWindow):
                 ):
                     self.voice_step("MIC_OFF")
             self.microphone = value
-            if value=="off" and getattr(self,"restart_input",False):
-                self.restart_input=False
-                QTimer.singleShot(100,self,self.resume_input)
+            if value == "off" and getattr(self, "restart_input", False):
+                self.restart_input = False
+                QTimer.singleShot(100, self, self.resume_input)
             for option in self.guarded_voice_options:
                 option.setEnabled(value in ("off", "continuous"))
             self.voice_lock_hint.setVisible(value != "off")
@@ -984,7 +1003,7 @@ class Window(QMainWindow):
                 if value == "continuous"
                 else "Настройки доступа, GigaAM и обращения без имени доступны после остановки записи."
             )
-            self.inputs.setEnabled(value == "off")
+            self.inputs.setEnabled(value in ("off", "continuous"))
             self.background_button.setEnabled(value in ("off", "continuous"))
             self.background_button.setText(
                 "Отключить фон" if value == "continuous" else "По имени в фоне"
@@ -1098,8 +1117,13 @@ class Window(QMainWindow):
             self.set_state(value)
 
     def expire_dialog(self):
-        if self.last_voice_step=="DIALOG" and time.monotonic()>=self.voice.dialog_until:
-            self.voice_step("CONTINUOUS" if self.microphone=="continuous" else "MIC_OFF")
+        if (
+            self.last_voice_step == "DIALOG"
+            and time.monotonic() >= self.voice.dialog_until
+        ):
+            self.voice_step(
+                "CONTINUOUS" if self.microphone == "continuous" else "MIC_OFF"
+            )
 
     def dismiss_offer(self):
         if self.voice_offer is not None:
@@ -1119,7 +1143,8 @@ class Window(QMainWindow):
         box.setTextFormat(Qt.PlainText)
         box.setText(f"Имеется в виду «{proposal.command}»?")
         box.setInformativeText(
-            ("Проверьте обращение и команду. " if acoustic else "Вариант GigaAM v4. ")+ "Через 20 секунд предложение будет отменено."
+            ("Проверьте обращение и команду. " if acoustic else "Вариант GigaAM v4. ")
+            + "Через 20 секунд предложение будет отменено."
         )
         box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
         box.setDefaultButton(QMessageBox.No)
@@ -1174,7 +1199,7 @@ class Window(QMainWindow):
             if (
                 not addressed
                 or x is None
-                or result.get("backend")=="giga"
+                or result.get("backend") == "giga"
                 or self.engine.sleeping
                 or not self.db.get("command_giga", False)
             ):
@@ -1253,24 +1278,40 @@ class Window(QMainWindow):
                 return
             text = self.profile.wake_text(result)
             if result.get("only_wake") and not WAKE.fullmatch(text):
+                from .speech.wake import confusable
+
+                if (
+                    result.get("acoustic_wake")
+                    and mode in ("continuous", "once")
+                    and not self.engine.sleeping
+                    and not confusable(text)
+                ):
+                    self.bus.event.emit("voice_step", "WAIT")
+                    result["confirm_next"] = True
+                    return True
                 return
-            if mode=="dialog":
-                if not self.db.get("verify",True) or self.engine.sleeping:
+            if mode == "dialog":
+                if not self.db.get("verify", True) or self.engine.sleeping:
                     return
-                mode="followup"
-            if (mode=="continuous" and result.get("acoustic_wake")
-                and text and not WAKE.match(text) and not self.engine.sleeping):
+                mode = "followup"
+            if (
+                mode == "continuous"
+                and result.get("acoustic_wake")
+                and not WAKE.match(text)
+                and not self.engine.sleeping
+            ):
                 from .speech.recognition import rescue
-                candidate=rescue(text)
+
+                candidate = rescue(text)
                 if candidate is not None:
                     if not candidate:
-                        self.bus.event.emit("voice_step","WAIT")
-                        result["confirm_next"]=True
+                        self.bus.event.emit("voice_step", "WAIT")
+                        result["confirm_next"] = True
                         return True
-                    result["confirm_only"]=True
-                    text=candidate
-                    result=dict(result,text=text)
-                    mode="followup"
+                    result["confirm_only"] = True
+                    text = candidate
+                    result = dict(result, text=text)
+                    mode = "followup"
             if not text:
                 self.bus.event.emit("voice_step", "ASR_EMPTY")
                 if mode != "continuous":
@@ -1301,10 +1342,14 @@ class Window(QMainWindow):
             )
             if cmd:
                 if request.get("guest"):
+
                     def guest_reply():
                         if current() and not self.engine.sleeping:
                             self.voice_step("GUEST")
-                            self.write_answer(self.engine.quick_reply(cmd,"voice"), True)
+                            self.write_answer(
+                                self.engine.quick_reply(cmd, "voice"), True
+                            )
+
                     self.bus.post.emit(guest_reply)
                     return
                 self.bus.event.emit(
@@ -1313,22 +1358,40 @@ class Window(QMainWindow):
                 if mode == "interrupt":
                     # Stop playback immediately after verification. A queued
                     # stop would also invalidate the next utterance.
-                    if current() and clean(cmd).replace(",","") in ("замолчи","стоп","подожди","нет я имел в виду другое"):
+                    if current() and clean(cmd).replace(",", "") in (
+                        "замолчи",
+                        "стоп",
+                        "подожди",
+                        "нет я имел в виду другое",
+                    ):
                         self.voice.stop()
                     return
                 if result.get("confirm_only"):
-                    if plain(cmd) and len(self.engine.split_sequence(cmd,"voice"))==1:
-                        skill,_=self.engine.match(cmd)
-                        if skill and skill.level<3:
-                            offer=Proposal(cmd,skill.name)
-                            self.bus.post.emit(lambda:self.offer_command(offer,current,acoustic=True) if current() else None)
+                    if (
+                        plain(cmd)
+                        and len(self.engine.split_sequence(cmd, "voice")) == 1
+                    ):
+                        skill, _ = self.engine.match(cmd)
+                        if skill and skill.level < 3:
+                            offer = Proposal(cmd, skill.name)
+                            self.bus.post.emit(
+                                lambda: (
+                                    self.offer_command(offer, current, acoustic=True)
+                                    if current()
+                                    else None
+                                )
+                            )
                             return
-                    self.bus.event.emit("voice_step","CLARIFY")
+                    self.bus.event.emit("voice_step", "CLARIFY")
                     return
-                if clean(cmd) in ("заверши диалог","конец диалога","закончи разговор"):
+                if clean(cmd) in (
+                    "заверши диалог",
+                    "конец диалога",
+                    "закончи разговор",
+                ):
                     self.voice.stop()
-                    self.engine.music_until=0
-                    self.bus.event.emit("voice_step","CONTINUOUS")
+                    self.engine.music_until = 0
+                    self.bus.event.emit("voice_step", "CONTINUOUS")
                     return
                 if mode in ("once", "continuous", "followup"):
                     cmd = result.get("discord_command") or cmd
@@ -1354,7 +1417,8 @@ class Window(QMainWindow):
                 # after the existing owner gate. An isolated wake never qualifies.
                 if addressed and self.db.get("command_giga", False):
                     self.bus.event.emit(
-                        "voice_step", "VERIFIED" if self.db.get("verify", True) else "ANY"
+                        "voice_step",
+                        "VERIFIED" if self.db.get("verify", True) else "ANY",
                     )
                     route(activate(text, True), uncertain=True)
                     return
@@ -1368,6 +1432,8 @@ class Window(QMainWindow):
         self.db.set("hard_mute", True)
         self.bus.event.emit("voice_step", "MIC_OFF")
         self.voice.mute()
+        if self.speech_tool is not None and getattr(self.speech_tool, "busy", False):
+            self.speech_tool.reject()
 
     def enrollment_hint(self, index=0):
         return (
@@ -1384,19 +1450,25 @@ class Window(QMainWindow):
             return
         if message := _busy(self, GIGA):
             return self.error(message)
-        if self.voice.playing.is_set() or (self.voice.capture and self.voice.capture.is_alive()):
+        if self.voice.playing.is_set() or (
+            self.voice.capture and self.voice.capture.is_alive()
+        ):
             return self.error("Сначала остановите прослушивание и озвучку.")
         if tool == "whisper":
             from .speech.whisper_ui import WhisperDialog
+
             dialog = WhisperDialog(self)
         elif tool == "dictionary":
             from .speech.dictionary_ui import DictionaryDialog
+
             dialog = DictionaryDialog(self)
         elif tool == "users":
             from .speech.users_ui import UsersDialog
+
             dialog = UsersDialog(self)
         else:
             from .speech.lab_ui import LabDialog
+
             dialog = LabDialog(self)
             dialog.tabs.setCurrentIndex(tab)
         self.speech_tool = dialog
@@ -1408,7 +1480,9 @@ class Window(QMainWindow):
     def toggle_mic(self, mode="once"):
         if self.speech_tool is not None:
             return self.error("Сначала закройте окно настройки голоса.")
-        if (self.removing_model in MIC_MODELS or self.removing_model=="Whisper") and self.microphone == "off":
+        if (
+            self.removing_model in MIC_MODELS or self.removing_model == "Whisper"
+        ) and self.microphone == "off":
             return self.error("Дождитесь окончания удаления голосовой модели.")
         if self.transcripts.mic_ticket is not None:
             return self.error("Дождитесь черновика или нажмите «Стоп» для отмены.")
@@ -1439,7 +1513,11 @@ class Window(QMainWindow):
             self.event_received("mic", "off")
             return
         try:
-            required = ("Речь RU" if self.voice.primary(mode)=="vosk" else None, self.voice.speaker_model(mode), "Silero VAD")
+            required = (
+                "Речь RU" if self.voice.primary(mode) == "vosk" else None,
+                self.voice.speaker_model(mode),
+                "Silero VAD",
+            )
         except ValueError as e:
             self.voice_step("PROFILE")
             self.navigate(6)
@@ -1507,7 +1585,7 @@ class Window(QMainWindow):
         if self.speech_tool is not None:
             self.speech_tool.reject()
             if self.speech_tool is not None and self.speech_tool.isVisible():
-                QTimer.singleShot(200,self,self.quit)
+                QTimer.singleShot(200, self, self.quit)
                 return
         self.quitting = True
         self.transcripts.stop()
@@ -1737,7 +1815,9 @@ class Window(QMainWindow):
         self.events.setMinimumHeight(180)
         self.pages[12].addWidget(self.events)
         self.export_speech = button("Сохранить фразы…", self.export_phrases)
-        self.export_speech.setToolTip("В отдельный TXT попадут только отмеченные строки «Речь»")
+        self.export_speech.setToolTip(
+            "В отдельный TXT попадут только отмеченные строки «Речь»"
+        )
         self.pages[12].addWidget(
             row(
                 button("Копировать строку", self.copy_event),
@@ -1778,11 +1858,14 @@ class Window(QMainWindow):
         dialog.setWindowTitle("AKI • Выберите фразы")
         dialog.resize(670, 430)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(label(
-            "Отметьте только фразы, которыми говорящий согласился поделиться. "
-            "Проверьте их на личные данные. Отдельный TXT сохранится на этом ПК.",
-            "muted", True,
-        ))
+        layout.addWidget(
+            label(
+                "Отметьте только фразы, которыми говорящий согласился поделиться. "
+                "Проверьте их на личные данные. Отдельный TXT сохранится на этом ПК.",
+                "muted",
+                True,
+            )
+        )
         choices = QListWidget(dialog)
         choices.setWordWrap(True)
         layout.addWidget(choices)
@@ -1839,9 +1922,7 @@ class Window(QMainWindow):
         except FileExistsError:
             return self.error("Такой файл уже есть. Выберите другое имя.")
         except OSError:
-            return self.error(
-                "Не удалось сохранить TXT. Выберите доступную папку."
-            )
+            return self.error("Не удалось сохранить TXT. Выберите доступную папку.")
         self.export_info.setText(
             "Выбранные фразы сохранены отдельно. Проверьте TXT перед отправкой."
             if keys
@@ -1989,15 +2070,31 @@ class Window(QMainWindow):
             "Диагностика · " + diag.line("MIC_OFF"), "muted", True
         )
         l.addWidget(self.voice_diagnostic)
-        self.voice_center = button("Настроить голос", lambda: self.speech_dialog("lab"), "action")
-        self.calibration_button = button("Калибровка", lambda: self.speech_dialog("lab",3), "chip")
-        self.lab_button = button("Проверить речь", lambda: self.speech_dialog("lab",2), "chip")
-        l.addWidget(row(self.voice_center,self.calibration_button,self.lab_button,None))
-        l.addWidget(row(
-            button("Словарь исправлений",lambda: self.speech_dialog("dictionary"),"chip"),
-            button("Дополнительные голоса",lambda: self.speech_dialog("users"),"chip"),
-            None,
-        ))
+        self.voice_center = button(
+            "Настроить голос", lambda: self.speech_dialog("lab"), "action"
+        )
+        self.calibration_button = button(
+            "Калибровка", lambda: self.speech_dialog("lab", 3), "chip"
+        )
+        self.lab_button = button(
+            "Проверить речь", lambda: self.speech_dialog("lab", 2), "chip"
+        )
+        l.addWidget(
+            row(self.voice_center, self.calibration_button, self.lab_button, None)
+        )
+        l.addWidget(
+            row(
+                button(
+                    "Словарь исправлений",
+                    lambda: self.speech_dialog("dictionary"),
+                    "chip",
+                ),
+                button(
+                    "Дополнительные голоса", lambda: self.speech_dialog("users"), "chip"
+                ),
+                None,
+            )
+        )
         l.addWidget(
             row(
                 button(
@@ -2032,13 +2129,19 @@ class Window(QMainWindow):
             False,
             after=self.cancel_review,
         )
-        l.addWidget(label(
-            "Установите GigaAM v4 в «Моделях ИИ». Используется при другом основном движке. "
-            "Для спорных фраз AKI предложит уточнение на ПК. Без модели остаётся Vosk.",
-            "muted", True,
-        ))
+        l.addWidget(
+            label(
+                "Установите GigaAM v4 в «Моделях ИИ». Используется при другом основном движке. "
+                "Для спорных фраз AKI предложит уточнение на ПК. Без модели остаётся Vosk.",
+                "muted",
+                True,
+            )
+        )
         self.listen_start = self.pref(
-            6, "Слушать в фоне при запуске AKI", "listen_start", False,
+            6,
+            "Слушать в фоне при запуске AKI",
+            "listen_start",
+            False,
             after=self.update_start_hint,
         )
         self.start_hint = label("", "muted", True)
@@ -2101,7 +2204,11 @@ class Window(QMainWindow):
         self.pref(
             6, "Принимать «окей» за «Аки» (больше ложных срабатываний)", "okay", False
         )
-        self.guarded_voice_options = (self.any_voice, self.command_giga, self.free_voice)
+        self.guarded_voice_options = (
+            self.any_voice,
+            self.command_giga,
+            self.free_voice,
+        )
         for option in self.guarded_voice_options:
             option.before_toggle = self.allow_voice_change
         self.pref(6, "Порог совпадения, %", "threshold", DEFAULT_THRESHOLD, (30, 95))
@@ -2143,7 +2250,9 @@ class Window(QMainWindow):
             "Забыть новые образцы и оставить сохранённый профиль"
         )
         self.discard_button.hide()
-        self.remove_profile_button = button("Удалить профиль", self.reset_profile, "chip")
+        self.remove_profile_button = button(
+            "Удалить профиль", self.reset_profile, "chip"
+        )
         self.probe_button = button("Проверить голос", lambda: self.toggle_mic("probe"))
         self.probe_button.setToolTip(
             "Проверить одну фразу без выполнения команды и сохранения текста"
@@ -2157,7 +2266,9 @@ class Window(QMainWindow):
         self.wake_preview_timer.timeout.connect(self.clear_wake_preview)
         self.probe_info = label(
             "«Проверить имя» показывает одну фразу на 30 секунд без записи и выполнения. "
-            "«Проверить голос» дополнительно сверяет профиль.", "muted", True
+            "«Проверить голос» дополнительно сверяет профиль.",
+            "muted",
+            True,
         )
         l.addWidget(
             row(
@@ -2339,17 +2450,17 @@ class Window(QMainWindow):
         self.db.set(key + "_name", combo.currentText() if index is not None else "")
         self.db.set(key, index)
         if key == "input":
-            if self.microphone=="continuous":
+            if self.microphone == "continuous":
                 self.voice.stop()
                 self.voice.mute()
-                self.restart_input=True
+                self.restart_input = True
             self.sync_input()
 
     def resume_input(self):
-        if self.quitting or self.db.get("hard_mute", False) or self.microphone!="off":
+        if self.quitting or self.db.get("hard_mute", False) or self.microphone != "off":
             return
         if self.voice.capture and self.voice.capture.is_alive():
-            QTimer.singleShot(100,self,self.resume_input)
+            QTimer.singleShot(100, self, self.resume_input)
             return
         self.toggle_mic("continuous")
 
@@ -2453,7 +2564,7 @@ class Window(QMainWindow):
 
     def frame_rate(self):
         mode = self.db.get("mode", MODES[1])
-        eco = mode in (MODES[0],"Игровой") or self.last_game
+        eco = mode in (MODES[0], "Игровой") or self.last_game
         for c in (self.core, self.floating, self.bars):
             if c.anim:
                 state = self.core.state
@@ -2504,8 +2615,12 @@ class Window(QMainWindow):
                 True,
             )
         )
-        self.whisper_button=button("Whisper · установить или импортировать", lambda:self.speech_dialog("whisper"),"chip")
-        l.addWidget(row(self.whisper_button,None))
+        self.whisper_button = button(
+            "Whisper · установить или импортировать",
+            lambda: self.speech_dialog("whisper"),
+            "chip",
+        )
+        l.addWidget(row(self.whisper_button, None))
         self.model_buttons = {}
         self.remove_buttons = {}
         self.model_rows = {}
@@ -2584,7 +2699,12 @@ class Window(QMainWindow):
 
         def unload():
             self.engine.ai.unload()
+            self.voice.pool.unload()
             self.transcripts.rec.unload()
+            with self.voice.rec.guard:
+                self.voice.rec.model = self.voice.rec.spk = self.voice.rec.extractor = (
+                    None
+                )
 
         l.addWidget(button("Выгрузить из памяти", lambda: self.job(unload)))
         l.addWidget(
@@ -2606,13 +2726,17 @@ class Window(QMainWindow):
         # The wide navigation rail takes back 130 px at 1020. Leave space for
         # the scroll bar and for the Windows font before the page is polished.
         margins = self.layout_right.contentsMargins()
-        available = self.width() - self.rail.width() - margins.left() - margins.right() - 32
+        available = (
+            self.width() - self.rail.width() - margins.left() - margins.right() - 32
+        )
         bar = self.model_actions
         required = bar.spacing() + sum(
             bar.itemAt(i).widget().sizeHint().width() for i in range(bar.count())
         )
         bar.setDirection(
-            QBoxLayout.LeftToRight if available >= max(900, required) else QBoxLayout.TopToBottom
+            QBoxLayout.LeftToRight
+            if available >= max(900, required)
+            else QBoxLayout.TopToBottom
         )
 
     def remove_model(self, key):
@@ -2772,7 +2896,10 @@ class Window(QMainWindow):
             except OSError:
                 local = False
             self.model_rows[k].refresh(
-                available=exists, builtin=builtin, local=local, repair=k in self.needs_repair
+                available=exists,
+                builtin=builtin,
+                local=local,
+                repair=k in self.needs_repair,
             )
         if not self.model_status.text():
             self.model_status.setText(
@@ -2997,7 +3124,7 @@ class Window(QMainWindow):
         game = fullscreen and self.db.get("gaming", True)
         if self.last_game != game:
             self.last_game = game
-            self.voice.game=game
+            self.voice.game = game
             self.animations()
         now = time.monotonic()
         if cpu >= self.db.get("cpu_limit", 90):

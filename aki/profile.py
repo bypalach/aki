@@ -1,6 +1,7 @@
 """Speaker verification with Windows per-user DPAPI protection."""
 
 import hashlib
+import re
 import stat
 
 import numpy as np
@@ -284,20 +285,30 @@ class Profile:
         quality_code, quality = self.input_quality(samples)
         raw = result.get("text", "").strip()
         text = self.wake_text(result)
-        if not raw or quality_code == "SILENCE":
+        from .speech.wake import confusable
+
+        candidate = result.get("acoustic_wake") and not confusable(text)
+        if candidate and not WAKE.match(text) and quality_code != "SILENCE":
+            stage = "WAKE_CANDIDATE"
+            verdict = (
+                "Акустическое совпадение. При обращении понадобится подтверждение."
+            )
+        elif not raw or quality_code == "SILENCE":
             return (quality_code, "WAKE_EMPTY"), quality + " Слова не распознаны."
-        if not WAKE.match(text):
+        elif not WAKE.match(text):
             stage = "WAKE_MISS"
             verdict = "Обращение не распознано. Начните с «Аки»."
         elif not self.confident(result):
             stage = "WAKE_UNCLEAR"
             verdict = "Имя найдено, но уверенности в произнесённой фразе недостаточно."
-        elif text != raw:
+        elif re.match(r"^окей\b", raw, re.I):
             stage = "WAKE_ALIAS"
             verdict = "Обращение принято по включённой настройке «Окей»."
         else:
             stage = "WAKE_FOUND"
             verdict = "Имя распознано."
+        if candidate:
+            verdict += f" Сходство {result.get('wake_score', 0):.2f}."
         preview = " ".join(raw.split())[:160]
         return (
             quality_code,
@@ -340,7 +351,7 @@ class Profile:
         from .speech.corrections import split_wake
 
         text = split_wake(result.get("text", "").strip())
-        if self.db.get("okay", False) and (text == "окей" or text.startswith("окей ")):
+        if self.db.get("okay", False) and re.match(r"^окей(?:[ ,.!?]|$)", text, re.I):
             return "аки" + text[4:]
         return text
 

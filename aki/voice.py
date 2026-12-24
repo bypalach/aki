@@ -4,6 +4,7 @@ import hashlib, json, os, threading, time, re, wave
 import numpy as np
 from contextlib import ExitStack, contextmanager
 from .speech.capture import Capture, Stats
+from .speech.filters import PlaybackReference, FilterChain
 from .speech.lab import mono
 from .audio_status import Issue, InputError, inventory, classify, denied, audio_session
 from .models import CAT, model_root, valid
@@ -228,7 +229,14 @@ class Recognizer:
             result["spk_frames"] = frames
 
     def decode(
-        self, x, *, check_name=True, legacy=False, enrollment=False, identify=True
+        self,
+        x,
+        *,
+        check_name=True,
+        legacy=False,
+        enrollment=False,
+        identify=True,
+        speaker_audio=None,
     ):
         r = self.decoder(legacy)
         with self.guard:
@@ -237,6 +245,7 @@ class Recognizer:
             r.AcceptWaveform(pcm)
             result = json.loads(r.FinalResult())
             if not legacy and identify:
+                x = x if speaker_audio is None else speaker_audio
                 self.embed(x, result)
                 if "spk" in result:
                     result["broadband"] = broadband_noise(x)
@@ -468,6 +477,8 @@ class Voice:
         self.synth = None
         self.builtin = package_path(CAT["Silero TTS"].file)
         self.stats = Stats()
+        self.reference = PlaybackReference()
+        self.dialog_start = 0
         self.last_speech = 0
         self.manual_until = 0
 
@@ -476,12 +487,14 @@ class Voice:
         self.epoch += 1
         self.dialog_until = 0
         self.pool.cancel()
+        self.reference.clear()
 
     def mute(self):
         self.manual_until = 0
         self.cancel.set()
         self.dialog_until = 0
         self.pool.cancel()
+        self.reference.clear()
 
     def start(self, mode="once"):
         if self.capture and self.capture.is_alive():
@@ -509,14 +522,14 @@ class Voice:
             return "vosk"
         return select(self.db, self.pool.available(), self.game)
 
-    def recognize(self, x, mode="once"):
+    def recognize(self, x, mode="once", *, speaker_audio=None):
         from .speech.recognition import alternative
 
         key = self.primary(mode)
         if key == "vosk":
-            return self.vosk_read(x, mode)
+            return self.vosk_read(x, mode, speaker_audio)
         try:
-            result = alternative(self, key, x, mode)
+            result = alternative(self, key, x, mode, speaker_audio)
             if result["text"] or "vosk" not in self.pool.available():
                 return result
         except InterruptedError:
@@ -525,9 +538,9 @@ class Voice:
             if "vosk" not in self.pool.available():
                 raise
         self.notify("voice_step", "STT_FALLBACK")
-        return self.vosk_read(x, mode)
+        return self.vosk_read(x, mode, speaker_audio)
 
-    def vosk_read(self, x, mode):
+    def vosk_read(self, x, mode, speaker_audio=None):
         if mode == "wake_test":
             return self.rec.decode(x, identify=False)
         if mode == "enroll":
@@ -541,7 +554,11 @@ class Voice:
             )
         if self.speaker_model(mode) == "Диктор Vosk":
             return self.rec.decode(x, legacy=True)
-        return self.rec.decode(x)
+        return (
+            self.rec.decode(x)
+            if speaker_audio is None
+            else self.rec.decode(x, speaker_audio=speaker_audio)
+        )
 
     def speech_detector(self, mode):
         # Calibration and enrollment keep the original segment boundaries.
@@ -607,6 +624,7 @@ class Voice:
                 if buffered and mode != "level"
                 else None
             )
+            filters = FilterChain(self.db, self.reference)
             with input_stream(sd, device, rate, block, capture) as stream:
                 self.notify("mic", mode)
                 if mode == "level":
@@ -630,6 +648,7 @@ class Voice:
                     if changed or (follow_until and now >= follow_until):
                         segment_epoch = self.epoch
                         detector.reset()
+                        filters.reset()
                         if follow_until:
                             follow_until = 0
                             self.notify("voice_step", "EXPIRED")
@@ -651,6 +670,7 @@ class Voice:
                     speaking = capture.speaking if capture else self.playback_active()
                     if overflow or speaking != overlap:
                         detector.reset()
+                        filters.reset()
                         overlap = speaking
                         if overflow:
                             self.dialog_until = self.manual_until = 0
@@ -672,6 +692,8 @@ class Voice:
                     if speaking and mode != "continuous":
                         continue
                     x = x[:, 0] if capture else resample(mono(x), rate)[:512]
+                    if capture:
+                        x = filters.process(x, capture.frame_start, speaking)
                     self.meter(spectrum(x))
                     if not speaking and mode in (
                         "once",
@@ -694,11 +716,13 @@ class Voice:
                     detector.accept_waveform(x)
                     if not detector.empty():
                         self.stats.segment += 1
-                        hit = streaming and detector.front.hit
-                        only_wake = streaming and getattr(
-                            detector.front, "only_wake", False
-                        )
-                        audio = np.asarray(detector.front.samples, dtype="f").copy()
+                        from .speech.endpoint import Segment
+
+                        segment = detector.front
+                        live = streaming and isinstance(segment, Segment)
+                        hit = streaming and segment.hit
+                        only_wake = streaming and getattr(segment, "only_wake", False)
+                        audio = np.asarray(segment.samples, dtype="f").copy()
                         detector.pop()
                         if self.cancel.is_set():
                             break
@@ -719,8 +743,24 @@ class Voice:
                         # A shortcut pressed during ASR belongs to the next one.
                         deadline = self.manual_until
                         started = time.monotonic()
+                        began = (
+                            capture.frame_start
+                            - (detector.ring.offset - 512 - segment.start) / 16000
+                            if live
+                            else started
+                        )
+                        dialog = (
+                            self.dialog_until
+                            if self.dialog_start <= began < self.dialog_until
+                            else 0
+                        )
                         try:
-                            result = self.recognize(audio, mode)
+                            if live:
+                                result = self.recognize(
+                                    audio, mode, speaker_audio=segment.speaker_samples()
+                                )
+                            else:
+                                result = self.recognize(audio, mode)
                         except InterruptedError:
                             if self.cancel.is_set() or mode != "continuous":
                                 break
@@ -731,6 +771,10 @@ class Voice:
                             self.notify("voice_step", "ASR_FAIL")
                             follow_until = self.manual_until = 0
                             continue
+                        if live and segment.confirm_only:
+                            result["confirm_only"] = True
+                        if live and hit:
+                            result["wake_score"] = segment.score
                         if only_wake:
                             result["only_wake"] = True
                         self.stats.latency_ms = 1000 * (time.monotonic() - started)
@@ -756,7 +800,13 @@ class Voice:
                             or self.playing.is_set()
                             or time.monotonic() - self.last_speech < 0.4
                         ):
-                            if result.get("text") in (
+                            if " ".join(
+                                result.get("text", "")
+                                .lower()
+                                .replace(",", " ")
+                                .strip(" .?!")
+                                .split()
+                            ) in (
                                 "аки замолчи",
                                 "аки стоп",
                                 "аки подожди",
@@ -789,7 +839,9 @@ class Voice:
                             follow_until = 0
                             if (
                                 source == "continuous"
-                                and time.monotonic() < self.dialog_until
+                                and dialog
+                                and dialog == self.dialog_until
+                                and time.monotonic() < dialog
                             ):
                                 source = "dialog"
                                 self.dialog_until = 0
@@ -926,6 +978,7 @@ class Voice:
                                 ) from None
                     sd = output_driver()
 
+                    echo = self.db.get("echo_filter", False)
                     output, output_rate = selected_device(self.db, sd, "output")
                     started = False
                     for phrase in re.findall(r".{1,180}(?:\s+|$)", text[:2000], re.S):
@@ -970,15 +1023,22 @@ class Voice:
                                     return
                                 block = x[i : i + 768]
                                 out.write(block)
+                                due = time.monotonic() + max(
+                                    0, latency - len(block) / output_rate
+                                )
+                                if echo and ticket == self.epoch:
+                                    self.reference.write(
+                                        block,
+                                        output_rate,
+                                        due,
+                                        last=i + len(block) == len(x),
+                                    )
                                 bars = spectrum(
                                     block if block.ndim == 1 else block[:, 0]
                                 )
                                 if self.output_meter is None:
                                     self.meter(bars)
                                 else:
-                                    due = time.monotonic() + max(
-                                        0, latency - len(block) / output_rate
-                                    )
                                     self.output_meter(ticket, due, bars)
                         time.sleep(self.db.get("pause", 150) / 1000)
                 except Exception as e:
@@ -998,7 +1058,8 @@ class Voice:
 
     def invite(self, seconds):
         if type(seconds) is int and 3 <= seconds <= 30:
-            self.dialog_until = time.monotonic() + seconds
+            self.dialog_start = time.monotonic()
+            self.dialog_until = self.dialog_start + seconds
             self.notify("dialog_open", seconds)
 
     def windows(self, text, ticket):

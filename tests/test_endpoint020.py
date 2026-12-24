@@ -157,3 +157,21 @@ def test_real_vad_stream():
         assert len(outputs) == 6
         assert all(s.hit for s in outputs)
         assert all(not outputs[i].only_wake for i in (1, 2, 4, 5))
+
+
+def test_voice_continues_beyond_short_wake_without_silero():
+    # Quiet speech can stay below Silero for the entire phrase.
+    e, _ = endpoint(triggers=[12])
+    for i in range(42):
+        assert not run(e, 1, 0.05 * (-1) ** i)
+    (recovered,) = run(e, 25)
+    assert recovered.hit and not recovered.only_wake
+    assert recovered.confirm_only
+    assert np.count_nonzero(recovered.samples) == 42 * FRAME
+    assert not run(e, 50)
+
+
+def test_never_recover_a_truncated_long_conversation():
+    e, _ = endpoint(triggers=[12])
+    assert not run(e, 150, 0.05)
+    assert not run(e, 50)

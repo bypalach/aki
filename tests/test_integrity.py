@@ -81,13 +81,18 @@ def test_releases(monkeypatch):
     api.json.return_value = [
         release("v0.0.1"),
         release("0.2.0"),
+        release("0.2.1"),
         release("0.3.1", ""),
         release("0.4.0", url="http://example.org"),
         release("1.1.0-rc"),
     ]
     monkeypatch.setattr("aki.updates.requests.get", Mock(return_value=api))
     found = releases("test/project")
-    assert len(found) == 2 and found[0].newer and not found[1].newer
+    assert [(r.version, r.newer) for r in found] == [
+        ("0.2.1", True),
+        ("0.2.0", False),
+        ("v0.0.1", False),
+    ]
     with pytest.raises(ValueError):
         releases("../x")
     with pytest.raises(ValueError):
@@ -118,7 +123,8 @@ def test_catalog():
 
 
 def test_modes():
-    assert [recommend(n, 40) for n in [8, 16, 32]] == MODES
+    assert [recommend(n, 40) for n in [8, 16, 32]] == MODES[:3]
+    assert MODES[3:] == ["Игровой"]
     assert recommend(64, 2) == MODES[0]
 
 
