@@ -201,3 +201,18 @@ def test_verifier_traverses_bundled_voice_folder(tmp_path):
     text = script.read_text("utf-8-sig")
     rule = re.search(r"\$Name -match '([^']+)'\) \{ \$Folders.Push", text)
     assert rule and re.match(rule[1], ENTRY.split("/")[0])
+
+
+def test_freezer_includes_nested_cli_modules():
+    from installer.package import ROOT
+    from installer.resources import project_modules
+
+    modules = list(project_modules(ROOT))
+    assert len(set(modules)) == len(modules)
+    assert {"aki", "aki.speech", "aki.speech.benchmark", "aki.speech.pipeline"} <= set(
+        modules
+    )
+    for name in modules:
+        assert not name.endswith(".__init__")
+        path = ROOT.joinpath(*name.split("."))
+        assert path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()

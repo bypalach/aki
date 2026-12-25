@@ -236,7 +236,7 @@ class WhisperDialog(QDialog):
             self.close_button.setEnabled(True)
             self.close_button.setText("Закрыть")
             if copy and not error:
-                for pref in ("stt_primary", "stt_calibrated"):
+                for pref in ("stt_primary", "stt_backup", "stt_calibrated"):
                     if self.w.db.get(pref) == key:
                         self.w.db.set(pref, "auto")
             self.refresh(

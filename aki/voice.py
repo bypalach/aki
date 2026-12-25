@@ -228,6 +228,22 @@ class Recognizer:
             result["spk"] = self.extractor.compute(stream)
             result["spk_frames"] = frames
 
+    def identify(self, x, result, *, enrollment, frames=None):
+        """Called under guard with either Vosk word times or active-frame count."""
+        self.embed(x, result, frames=frames)
+        if "spk" not in result:
+            return
+        result["broadband"] = broadband_noise(x)
+        if enrollment:
+            # Keep only embeddings of the original and a 15 dB SNR variant.
+            level = float(np.sqrt(np.mean(x * x))) / (10 ** (15 / 20))
+            noise = np.random.default_rng(3021).normal(0, level, size=len(x))
+            alternate = {"result": result.get("result", [])}
+            self.embed(np.clip(x + noise.astype("f"), -1, 1), alternate, frames=frames)
+            if "spk" not in alternate:
+                raise ValueError("Не удалось проверить образец. Повторите.")
+            result["spk_noise"] = alternate["spk"]
+
     def decode(
         self,
         x,
@@ -246,21 +262,7 @@ class Recognizer:
             result = json.loads(r.FinalResult())
             if not legacy and identify:
                 x = x if speaker_audio is None else speaker_audio
-                self.embed(x, result)
-                if "spk" in result:
-                    result["broadband"] = broadband_noise(x)
-                    if enrollment:
-                        # Augment locally with 15 dB SNR stationary noise. Store
-                        # only averaged embeddings, never the original waveforms.
-                        level = float(np.sqrt(np.mean(x * x))) / (10 ** (15 / 20))
-                        noise = np.random.default_rng(3021).normal(
-                            0, level, size=len(x)
-                        )
-                        alternate = {"result": result["result"]}
-                        self.embed(np.clip(x + noise.astype("f"), -1, 1), alternate)
-                        if "spk" not in alternate:
-                            raise ValueError("Не удалось проверить образец. Повторите.")
-                        result["spk_noise"] = alternate["spk"]
+                self.identify(x, result, enrollment=enrollment)
             if check_name:
                 self.resolve_name(result, pcm)
                 if not enrollment:
@@ -523,22 +525,55 @@ class Voice:
         return select(self.db, self.pool.available(), self.game)
 
     def recognize(self, x, mode="once", *, speaker_audio=None):
-        from .speech.recognition import alternative
+        from .speech.recognition import alternative, backup, voiced_frames
+        from .dictation import check_cancelled
 
+        ticket = self.pool.ticket
+        limited = self.game or self.db.get("mode") in ("Экономичный", "Игровой")
+        self.pool.limited = limited
         key = self.primary(mode)
-        if key == "vosk":
-            return self.vosk_read(x, mode, speaker_audio)
+        # Never replace the legacy identity model, or route a draft as a command.
+        fixed = mode == "draft" or self.speaker_model(mode) == "Диктор Vosk"
+        other = None if fixed else backup(self.db, self.pool.available(), key)
+
+        def read(engine):
+            check_cancelled(ticket)
+            from .speech.performance import decoding_priority
+
+            with decoding_priority(limited):
+                if engine == "vosk":
+                    result = self.pool.command(self.vosk_read, x, mode, speaker_audio)
+                else:
+                    result = alternative(self, engine, x, mode, speaker_audio)
+            check_cancelled(ticket)
+            return result
+
+        empty = None
         try:
-            result = alternative(self, key, x, mode, speaker_audio)
-            if result["text"] or "vosk" not in self.pool.available():
-                return result
+            first = read(key)
+            if first.get("text") or not other or voiced_frames(x) < 10:
+                return first
+            empty = first
         except InterruptedError:
             raise
         except Exception:
-            if "vosk" not in self.pool.available():
+            if not other:
                 raise
+        check_cancelled(ticket)
         self.notify("voice_step", "STT_FALLBACK")
-        return self.vosk_read(x, mode, speaker_audio)
+        try:
+            result = read(other)
+        except InterruptedError:
+            raise
+        except Exception:
+            check_cancelled(ticket)
+            if empty is None:
+                raise
+            return empty
+        if empty is not None and result.get("text"):
+            # One model abstained. A second transcript is a proposal only.
+            result["confirm_only"] = True
+        return result
 
     def vosk_read(self, x, mode, speaker_audio=None):
         if mode == "wake_test":
@@ -581,18 +616,31 @@ class Voice:
         # Refresh PortAudio only outside audio_session. Never retry a privacy
         # denial or switch from an explicitly selected endpoint to another.
         try:
-            for delay in (0, 1, 2, 4):
+            delay = 0
+            while not self.cancel.is_set():
                 if self.cancel.wait(delay):
                     break
                 if delay:
+                    if denied() or self.db.get("hard_mute", False):
+                        break
                     try:
-                        devices(refresh=True)
+                        available = devices(refresh=True)
                     except Exception as exc:
-                        self.notify("mic_issue", classify(exc))
+                        issue = classify(exc)
+                        self.notify("mic_issue", issue)
+                        if issue == Issue.DENIED:
+                            break
+                        delay = 4
+                        continue
+                    if available is None:
+                        continue
+                    if not any(row[2] for row in available):
+                        delay = 4
                         continue
                 retry = self.listen(mode, buffered=True)
                 if not retry or mode != "continuous":
                     break
+                delay = min(4, 2 * delay or 1)
         finally:
             self.notify("mic", "off")
 
@@ -625,7 +673,10 @@ class Voice:
                 else None
             )
             filters = FilterChain(self.db, self.reference)
-            with input_stream(sd, device, rate, block, capture) as stream:
+            with ExitStack() as stack:
+                stream = stack.enter_context(
+                    input_stream(sd, device, rate, block, capture)
+                )
                 self.notify("mic", mode)
                 if mode == "level":
                     return self.check_input(stream, rate, block)
@@ -640,6 +691,43 @@ class Voice:
                 blocks = 0
                 overlap = False
                 gap_reported = False
+
+                def observe(x, speaking):
+                    nonlocal blocks, signal, quiet
+                    self.meter(spectrum(x))
+                    if not speaking and mode in (
+                        "once",
+                        "continuous",
+                        "probe",
+                        "wake_test",
+                    ):
+                        peak = float(np.max(np.abs(x)))
+                        if blocks % 4 == 0:
+                            self.notify("input_level", level_percent(peak))
+                        blocks += 1
+                        if not signal and peak >= 0.003:
+                            signal = True
+                            self.notify("voice_step", "SIGNAL")
+                        elif not signal and not quiet and time.monotonic() - start > 2:
+                            quiet = True
+                            self.notify("voice_step", "SILENCE")
+
+                pump = None
+                from .speech.capture import Ring
+
+                if streaming and isinstance(detector.ring, Ring):
+                    from .speech.pipeline import SegmentPump
+
+                    pump = stack.enter_context(
+                        SegmentPump(
+                            capture,
+                            detector,
+                            filters,
+                            observe,
+                            lambda: read_input(stream, block),
+                            mode,
+                        )
+                    )
                 while not self.cancel.is_set():
                     now = time.monotonic()
                     # A hotkey starts a new request. Discard any earlier VAD
@@ -647,8 +735,11 @@ class Voice:
                     changed = command_input and segment_epoch != self.epoch
                     if changed or (follow_until and now >= follow_until):
                         segment_epoch = self.epoch
-                        detector.reset()
-                        filters.reset()
+                        if not pump:
+                            detector.reset()
+                            filters.reset()
+                        elif not changed:
+                            pump.reset()
                         if follow_until:
                             follow_until = 0
                             self.notify("voice_step", "EXPIRED")
@@ -664,13 +755,31 @@ class Voice:
                             "NO_SPEECH" if signal else "SILENCE",
                             "Не услышал речь. Проверьте выбранный микрофон и уровень сигнала.",
                         )
-                    x, overflow = read_input(stream, block)
-                    if command_input and segment_epoch != self.epoch:
-                        continue
-                    speaking = capture.speaking if capture else self.playback_active()
+                    if pump:
+                        packet = pump.next()
+                        if packet is None:
+                            continue
+                        if segment_epoch != self.epoch:
+                            if mode == "once":
+                                break
+                            if follow_until:
+                                self.notify("voice_step", "EXPIRED")
+                            follow_until = 0
+                            segment_epoch = self.epoch
+                        if packet.epoch != segment_epoch:
+                            continue
+                        speaking, overflow = packet.speaking, packet.gap
+                    else:
+                        x, overflow = read_input(stream, block)
+                        if command_input and segment_epoch != self.epoch:
+                            continue
+                        speaking = (
+                            capture.speaking if capture else self.playback_active()
+                        )
                     if overflow or speaking != overlap:
-                        detector.reset()
-                        filters.reset()
+                        if not pump:
+                            detector.reset()
+                            filters.reset()
                         overlap = speaking
                         if overflow:
                             self.dialog_until = self.manual_until = 0
@@ -688,42 +797,31 @@ class Voice:
                             follow_until = 0
                             if mode == "once":
                                 break
-                        continue
-                    if speaking and mode != "continuous":
-                        continue
-                    x = x[:, 0] if capture else resample(mono(x), rate)[:512]
-                    if capture:
-                        x = filters.process(x, capture.frame_start, speaking)
-                    self.meter(spectrum(x))
-                    if not speaking and mode in (
-                        "once",
-                        "continuous",
-                        "probe",
-                        "wake_test",
-                    ):
-                        peak = float(np.max(np.abs(x)))
-                        if blocks % 4 == 0:
-                            self.notify("input_level", level_percent(peak))
-                        blocks += 1
-                        if not signal and peak >= 0.003:
-                            signal = True
-                            self.notify("voice_step", "SIGNAL")
-                        elif not signal and not quiet and now - start > 2:
-                            quiet = True
-                            self.notify("voice_step", "SILENCE")
-                    if streaming:
-                        detector.suppress = speaking
-                    detector.accept_waveform(x)
-                    if not detector.empty():
+                        if overflow or not pump:
+                            continue
+                    if pump:
+                        segment = packet.segment
+                    else:
+                        if speaking and mode != "continuous":
+                            continue
+                        x = x[:, 0] if capture else resample(mono(x), rate)[:512]
+                        if capture:
+                            x = filters.process(x, capture.frame_start, speaking)
+                        observe(x, speaking)
+                        if streaming:
+                            detector.suppress = speaking
+                        detector.accept_waveform(x)
+                        segment = None if detector.empty() else detector.front
+                        if segment is not None:
+                            detector.pop()
+                    if segment is not None:
                         self.stats.segment += 1
                         from .speech.endpoint import Segment
 
-                        segment = detector.front
                         live = streaming and isinstance(segment, Segment)
                         hit = streaming and segment.hit
                         only_wake = streaming and getattr(segment, "only_wake", False)
                         audio = np.asarray(segment.samples, dtype="f").copy()
-                        detector.pop()
                         if self.cancel.is_set():
                             break
                         # The six seconds are for the completed VAD segment,
@@ -743,10 +841,12 @@ class Voice:
                         # A shortcut pressed during ASR belongs to the next one.
                         deadline = self.manual_until
                         started = time.monotonic()
-                        began = (
-                            capture.frame_start
-                            - (detector.ring.offset - 512 - segment.start) / 16000
-                            if live
+                        began = packet.began if pump else started
+                        captured_at = (
+                            packet.stamp
+                            if pump
+                            else capture.stamp
+                            if capture
                             else started
                         )
                         dialog = (
@@ -780,10 +880,7 @@ class Voice:
                         self.stats.latency_ms = 1000 * (time.monotonic() - started)
                         if hit and not speaking:
                             result["acoustic_wake"] = True
-                        if (
-                            capture
-                            and time.monotonic() - capture.stamp > REQUEST_SECONDS
-                        ):
+                        if capture and time.monotonic() - captured_at > REQUEST_SECONDS:
                             self.notify("voice_step", "ASR_TIMEOUT")
                             follow_until = self.manual_until = 0
                             if mode != "continuous":

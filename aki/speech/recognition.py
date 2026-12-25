@@ -12,10 +12,10 @@ from .wake import confusable
 def select(db, available, game=False):
     preference = db.get("stt_primary", "auto")
     mode = db.get("mode", "Сбалансированный")
+    if not game and preference in available:
+        return preference
     if game or mode in ("Экономичный", "Игровой"):
         order = ("vosk", "giga", "small")
-    elif preference in available:
-        return preference
     elif mode == "Максимальное качество":
         order = ("large-v3-turbo", "medium", "small", "giga", "vosk")
     else:
@@ -30,6 +30,12 @@ def select(db, available, game=False):
     return next(
         (k for k in order if k in available), available[0] if available else "vosk"
     )
+
+
+def backup(db, available, primary):
+    """One retry only. Do not cycle through every installed model on silence."""
+    order = (db.get("stt_backup"), "vosk", "giga", "small", "medium", "large-v3-turbo")
+    return next((key for key in order if key != primary and key in available), None)
 
 
 def voiced_frames(x):
@@ -55,11 +61,8 @@ def alternative(voice, key, x, mode, speaker_audio=None):
     if mode != "wake_test" and (
         mode in ("probe", "enroll") or voice.db.get("verify", True)
     ):
-        from ..profile import broadband_noise
-
         with voice.rec.guard:
-            voice.rec.embed(x, result, frames=frames)
-        result["broadband"] = broadband_noise(x)
+            voice.rec.identify(x, result, enrollment=mode == "enroll", frames=frames)
     return result
 
 
@@ -68,5 +71,5 @@ def rescue(text):
     if confusable(text) or WAKE.match(text):
         return None
     return re.sub(
-        r"^(?:(?:слушай|эй)[ ,]+)?(?:аке|оки|аки)[ ,.!?]*\b", "", clean(text)
+        r"^(?:(?:слушай|эй)[ ,]+)?(?:аке|оки|аки)\b[ ,.!?]*", "", clean(text)
     ).strip(" ,.!?")

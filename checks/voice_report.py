@@ -59,7 +59,7 @@ def verify(root):
         w.show()
         v = w.voice
         v.root = v.rec.root = v.pool.root = root
-        db.set("stt_primary","vosk")
+        db.set("stt_primary", "vosk")
         v.builtin = root / "v4_ru.pt"
         w.transcripts.rec.root = root
         w.profile.load = Mock(side_effect=reject)
@@ -104,7 +104,10 @@ def verify(root):
                     codes = [r[1] for r in reversed(db.rows("diagnostic"))]
                     if w.voice_offer:
                         assert not w.busy and w.turn == before
-                        assert mode == "ONCE" and phrases == ["Открой дискорд"]
+                        assert (mode, phrases) in (
+                            ("ONCE", ["Открой дискорд"]),
+                            ("CONTINUOUS", ["Аки, открой дискорд"]),
+                        )
                         assert not w.engine.catalog.launch.called
                         prompt = w.voice_offer.text().lower()
                         assert "дискорд" in prompt or "discord" in prompt
@@ -180,7 +183,11 @@ def verify(root):
             assert w.engine.catalog.launch.call_count == 1
             assert w.engine.catalog.launch.call_args.args[0].path == "Discord.lnk"
             w.engine.catalog.launch.reset_mock()
-            run("CONTINUOUS", ["Аки, открой дискорд"], "DONE")
+            named = ["Аки, открой дискорд"]
+            run("CONTINUOUS", named, "GIGA_PROPOSAL")
+            w.engine.catalog.launch.assert_not_called()
+            codes = run("CONTINUOUS", named, "DONE", approve_discord=True)
+            assert codes.index("GIGA_PROPOSAL") < codes.index("VOICE")
             assert w.engine.catalog.launch.call_count == 1
             assert w.engine.catalog.launch.call_args.args[0].path == "Discord.lnk"
             run("CONTINUOUS", ["Аки, переключись на дискорд"], "CANCEL")

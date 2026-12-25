@@ -20,6 +20,7 @@ class Stats:
     lost: int = 0
     queued: int = 0
     segment: int = 0
+    dropped_segments: int = 0
     latency_ms: float = 0
     wake_score: float = 0
     start: int = 0

@@ -153,6 +153,14 @@ class VoskBackend(SpeechToTextBackend):
     def _load(self):
         self.rec.decoder(False)
 
+    def command(self, read, *args):
+        # Rich Vosk results contain word alignment and may require a legacy spk model.
+        with self.lock:
+            try:
+                return read(*args)
+            finally:
+                self.loaded = self.rec.model is not None
+
     def _unload(self):
         with self.rec.guard:
             self.rec.model = None
@@ -183,6 +191,14 @@ class WhisperBackend(SpeechToTextBackend):
         self.root, self.key, self.db = root, key, db
         self.model = None
         self.gpu_failed = False
+        self.limited = False
+        self.config = None
+
+    def configure(self, limited):
+        config = (limited, self.db.get("stt_device"), self.db.get("stt_threads"))
+        if self.config != config and self.loaded:
+            self.unload()
+        self.limited, self.config = limited, config
 
     def _open(self, device):
         import ctranslate2
@@ -194,7 +210,7 @@ class WhisperBackend(SpeechToTextBackend):
             str(self.root / ("faster-whisper-" + self.key)),
             device=device,
             compute_type=preferred if preferred in supported else "float32",
-            cpu_threads=_limit(self.db.get("stt_threads"), 2, 8),
+            cpu_threads=1 if self.limited else _limit(self.db.get("stt_threads"), 2, 8),
             num_workers=1,
             local_files_only=True,
         )
@@ -203,7 +219,11 @@ class WhisperBackend(SpeechToTextBackend):
     def _load(self):
         if not whisper_pack.valid(self.root, self.key, full=True):
             raise ValueError("Проверьте файлы модели Whisper и их SHA-256.")
-        if self.db.get("stt_device") in ("cuda", "auto") and not self.gpu_failed:
+        if (
+            not self.limited
+            and self.db.get("stt_device") in ("cuda", "auto")
+            and not self.gpu_failed
+        ):
             try:
                 import ctranslate2
 
@@ -239,7 +259,7 @@ class WhisperBackend(SpeechToTextBackend):
             audio,
             language="ru",
             temperature=0.0,
-            beam_size=_limit(self.db.get("stt_beam"), 1, 5),
+            beam_size=1 if self.limited else _limit(self.db.get("stt_beam"), 1, 5),
             condition_on_previous_text=False,
             initial_prompt=None,
             hotwords=None,
@@ -276,6 +296,13 @@ class Pool:
         self.lock = RLock()
         self.ticket = Event()
         self.active = None
+        self.limited = False
+
+    def release_whisper(self):
+        with self.lock:
+            if self.active in whisper_pack.FILES:
+                self.backends[self.active].unload()
+                self.active = None
 
     def available(self) -> list[str]:
         keys = [
@@ -295,10 +322,15 @@ class Pool:
             if self.active and self.active != key and self.backends[self.active].loaded:
                 self.backends[self.active].unload()
             self.active = key
+            if isinstance(backend, WhisperBackend):
+                backend.configure(self.limited)
             check_cancelled(ticket)
             result = getattr(backend, method)(*args)
             check_cancelled(ticket)
             return result
+
+    def command(self, read, *args):
+        return self._call("vosk", "command", read, *args)
 
     def transcribe(self, key, x) -> str:
         return self._call(key, "transcribe", x)

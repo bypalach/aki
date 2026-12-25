@@ -3,7 +3,7 @@
 import os, sys
 from pathlib import Path
 from PyInstaller.__main__ import run
-from resources import version_file
+from resources import project_modules, version_file
 
 if sys.platform != "win32" or sys.maxsize < 2**32:
     raise SystemExit("Use Python x64 on Windows")
@@ -21,7 +21,9 @@ args = [
     "--clean",
     "--add-data=aki/phone.html;aki",
     "--collect-all=vosk",
-    "--collect-submodules=aki.speech",
+    # Running installer/freeze.py puts installer on sys.path at spec creation.
+    # Enumerate local modules explicitly, including standalone CLI entry points.
+    *(f"--hidden-import={name}" for name in project_modules(root)),
     "--collect-all=soxr",
     "--collect-all=ctranslate2",
     "--collect-all=tokenizers",

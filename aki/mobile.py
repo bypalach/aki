@@ -415,9 +415,10 @@ class Mobile:
 
     def decode(self, data):
         x = np.frombuffer(data, dtype="<i2").astype("f") / 32768
-        return self.w.profile.authorize(
-            self.w.voice.recognize(x), True, self.w.engine.sleeping
-        )
+        result = self.w.voice.recognize(x)
+        if result.get("confirm_only"):
+            raise HTTPException(400, "Повторите команду. Распознавание неоднозначно.")
+        return self.w.profile.authorize(result, True, self.w.engine.sleeping)
 
     def start(self, ip, port=8743):
         import uvicorn

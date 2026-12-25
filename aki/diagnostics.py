@@ -12,7 +12,7 @@ from . import __version__
 STEPS = {
     "GUEST": "Разрешённый пользователь · только время и дата",
     "WAKE_CANDIDATE": "Слышу похожее на «Аки» · проверяю обращение",
-    "STT_FALLBACK": "Основной движок не дал результата · проверяю через Vosk",
+    "STT_FALLBACK": "Основной движок не дал результата · пробую резервный движок",
     "DIALOG": "Слушаю продолжение разговора",
     "ACOUSTIC": "Подтвердите команду после акустического обращения",
     "START": "Запущена AKI",
@@ -181,7 +181,12 @@ def _components(db):
     except (OSError, ValueError, TypeError, RuntimeError):
         return "Речевые модели · проверьте выбранную папку"
     names = ("Речь RU", "Silero VAD", "Диктор", "Диктор Vosk", GIGA)
+    from .speech import whisper_pack
+
     present = [name for name in names if valid(root, name)]
+    present.extend(
+        "Whisper " + key for key in whisper_pack.FILES if whisper_pack.valid(root, key)
+    )
     return "Найдены по размеру файлов · " + (
         ", ".join(present) or "нет речевых моделей"
     )

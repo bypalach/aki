@@ -825,6 +825,29 @@ class Window(QMainWindow):
         self.clear_context()
         self.reply.setText(self.greeting())
 
+    def listening_caption(self, code):
+        idle = (
+            "Слушаю"
+            if self.microphone == "once" or self.db.get("free", False)
+            else "Ожидаю обращения"
+        )
+        message = {
+            "WAKE_CANDIDATE": "Проверяю имя",
+            "NAME": "Имя обнаружено",
+            "WAIT": "Слушаю команду",
+            "DIALOG": "Слушаю продолжение",
+            "ASR": "Распознаю",
+            "STT_FALLBACK": "Перепроверяю",
+            "GIGA_CHECK": "Перепроверяю",
+            "GIGA_PROPOSAL": "Требуется уточнение",
+            "ACOUSTIC": "Требуется уточнение",
+            "CLARIFY": "Требуется уточнение",
+            "VERIFIED": "Обрабатываю",
+            "MISSING": "Жду микрофон",
+            "UNAVAILABLE": "Вход недоступен",
+        }.get(code, idle)
+        self.state_text.setText(message)
+
     def set_state(self, s):
         if s == "Ожидание":
             if self.engine.sleeping:
@@ -835,7 +858,12 @@ class Window(QMainWindow):
             return
         self.core.envelope.reset()
         self.core.state = self.floating.state = s
-        self.state_text.setText(state_caption(s))
+        if s == "Слушаю" and self.microphone in ("once", "continuous"):
+            self.listening_caption(
+                "DIALOG" if self.voice.dialog_until > time.monotonic() else "INPUT"
+            )
+        else:
+            self.state_text.setText(state_caption(s))
         self.bars.setVisible(self.stack.currentIndex() != 0 and s == "Ответ")
         self.frame_rate()
 
@@ -928,6 +956,8 @@ class Window(QMainWindow):
         if code == self.last_voice_step:
             return
         self.last_voice_step = code
+        if self.microphone in ("once", "continuous") and self.core.state == "Слушаю":
+            self.listening_caption(code)
         self.voice_diagnostic.setText("Диагностика · " + diag.line(code))
         diag.trace(self.db, code)
         if code == "WAIT":
@@ -1173,7 +1203,7 @@ class Window(QMainWindow):
     def heard(self, mode, x, result):
         ticket = self.voice.cancel
         epoch = self.voice.epoch
-        addressed = False
+        addressed = personal = False
 
         def current():
             return (
@@ -1198,6 +1228,7 @@ class Window(QMainWindow):
 
             if (
                 not addressed
+                or personal
                 or x is None
                 or result.get("backend") == "giga"
                 or self.engine.sleeping
@@ -1243,6 +1274,7 @@ class Window(QMainWindow):
         def journal(state):
             if (
                 addressed
+                and not result.get("confirm_only")
                 and not ticket.is_set()
                 and log_command(self.db, result.get("text", ""), state)
             ):
@@ -1320,6 +1352,8 @@ class Window(QMainWindow):
             if WAKE.fullmatch(text) and mode in ("once", "continuous"):
                 if not self.profile.confident(result):
                     raise VoiceError("UNCLEAR", diag.STEPS["UNCLEAR"])
+                if result.get("confirm_only"):
+                    result["confirm_next"] = True
                 self.bus.event.emit("voice_step", "WAIT")
                 return True
             named = bool(WAKE.match(text))
@@ -1394,7 +1428,11 @@ class Window(QMainWindow):
                     self.bus.event.emit("voice_step", "CONTINUOUS")
                     return
                 if mode in ("once", "continuous", "followup"):
-                    cmd = result.get("discord_command") or cmd
+                    from .speech.corrections import resolve
+
+                    personal = bool(resolve(self.db, self.engine._request(cmd)))
+                    if not personal:
+                        cmd = result.get("discord_command") or cmd
                 now = time.monotonic()
                 if (
                     mode == "continuous"
@@ -1412,6 +1450,9 @@ class Window(QMainWindow):
                 )
         except VoiceError as e:
             if e.code == "UNCLEAR":
+                if result.get("confirm_only"):
+                    self.bus.event.emit("voice_step", "CLARIFY")
+                    return
                 journal("confidence")
                 # Only authorize() can reach this branch with addressed=True,
                 # after the existing owner gate. An isolated wake never qualifies.
@@ -1476,6 +1517,11 @@ class Window(QMainWindow):
             dialog.exec()
         finally:
             self.speech_tool = None
+            delay = self.db.get("command_pause_ms")
+            if type(delay) is int and 450 <= delay <= 1500:
+                blocked = self.command_pause.blockSignals(True)
+                self.command_pause.setValue(delay)
+                self.command_pause.blockSignals(blocked)
 
     def toggle_mic(self, mode="once"):
         if self.speech_tool is not None:
@@ -2221,6 +2267,7 @@ class Window(QMainWindow):
             DEFAULT_PAUSE_MS,
             (450, 1500),
         )
+        self.command_pause = pause
         pause.setSingleStep(50)
         pause.setToolTip(
             "Применяется при следующем включении микрофона. При длинных паузах увеличьте значение и проверьте голос."
@@ -2503,7 +2550,10 @@ class Window(QMainWindow):
                 self.voice.mute()
                 self.event_received("mic_issue", Issue.DENIED)
             elif not stamp[1] and self.microphone != "off":
-                self.voice.mute()
+                # In continuous mode the worker remains cancellable during
+                # reconnect. It must close its stream before refreshing PortAudio.
+                if self.microphone != "continuous":
+                    self.voice.mute()
                 self.event_received("mic_issue", Issue.MISSING)
         if (
             self.audio_pending
@@ -3125,6 +3175,8 @@ class Window(QMainWindow):
         if self.last_game != game:
             self.last_game = game
             self.voice.game = game
+            if game:
+                self.job(self.voice.pool.release_whisper)
             self.animations()
         now = time.monotonic()
         if cpu >= self.db.get("cpu_limit", 90):

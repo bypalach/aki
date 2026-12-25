@@ -4,21 +4,22 @@ from threading import Event
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog,
-    QComboBox,
-    QFormLayout,
-    QSpinBox,
     QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QMessageBox,
+    QPlainTextEdit,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
-    QPlainTextEdit,
-    QFileDialog,
-    QMessageBox,
 )
 
-from . import calibration as cal, lab, wake
-from ..core import clean, activate
+from . import calibration as cal
+from . import lab, wake
+from .recognition import voiced_frames
 
 
 class LabDialog(QDialog):
@@ -37,7 +38,8 @@ class LabDialog(QDialog):
         self.clips = []
         self.names = []
         self.x = None
-        self.best = None
+        self.plan = {}
+        self.enrollment = []
         layout = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
         layout.addWidget(tabs)
@@ -51,6 +53,13 @@ class LabDialog(QDialog):
                     form,
                     "Основной движок",
                     "stt_primary",
+                    "auto",
+                    ["auto", "vosk", "giga", "small", "medium", "large-v3-turbo"],
+                )
+                self.option(
+                    form,
+                    "Резервный движок",
+                    "stt_backup",
                     "auto",
                     ["auto", "vosk", "giga", "small", "medium", "large-v3-turbo"],
                 )
@@ -100,9 +109,7 @@ class LabDialog(QDialog):
                 )
                 self.option(form, "Whisper · потоки", "stt_threads", 2, (1, 8))
                 self.option(form, "Whisper · ширина поиска", "stt_beam", 1, (1, 5))
-                self.option(
-                    form, "Фильтр низких частот до 70 Гц", "highpass", False, None
-                )
+                self.option(form, "Ослаблять гул ниже 70 Гц", "highpass", False, None)
                 self.option(form, "Ослабить тихий фон", "noise_gate", False, None)
                 self.option(
                     form,
@@ -136,7 +143,7 @@ class LabDialog(QDialog):
         form = QVBoxLayout(wizard)
         form.addWidget(
             label(
-                "Проверьте выбранный вход в разделе «Голос». После нажатия дождитесь начала записи. Отдельно скажите имя 10 раз, затем прочитайте 15 фраз и 4 контрольные. Прервать можно в любой момент.",
+                "Проверьте выбранный вход в разделе «Голос». Дождитесь надписи «Идёт запись». Отдельно скажите имя 10 раз, затем прочитайте 15 фраз и 4 контрольные. До сохранения все образцы остаются в памяти.",
                 "muted",
                 True,
             )
@@ -145,6 +152,9 @@ class LabDialog(QDialog):
         form.addWidget(self.prompt)
         self.next_button = button("Записать", self.next_step, "chip")
         form.addWidget(self.next_button)
+        self.save_names = button("Сохранить только имя", self.save_name, "chip")
+        self.save_names.setEnabled(False)
+        form.addWidget(self.save_names)
         self.use = button("Применить рекомендацию", self.adopt, "chip")
         self.use.setEnabled(False)
         form.addWidget(self.use)
@@ -153,6 +163,7 @@ class LabDialog(QDialog):
         self.prompt_next()
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
+        self.output.setMinimumHeight(130)
         layout.addWidget(self.output)
         self.quit_button = button("Закрыть", self.reject, "chip")
         layout.addWidget(self.quit_button)
@@ -161,7 +172,7 @@ class LabDialog(QDialog):
     def stats(self):
         s = self.voice.stats
         return (
-            f"Последний вход {s.rate} Гц · очередь {s.queued} · потери {s.lost} · сегмент {s.segment}\n"
+            f"Последний вход {s.rate} Гц · очередь {s.queued} · потери блоков {s.lost} · сегмент {s.segment} · отброшено {s.dropped_segments}\n"
             f"VAD {s.start / 16000:.2f}–{s.end / 16000:.2f} с · имя {s.wake_score:.2f} · ASR {s.latency_ms:.0f} мс"
         )
 
@@ -190,6 +201,8 @@ class LabDialog(QDialog):
     def apply(self):
         for key, get in self.options.items():
             self.db.set(key, get())
+        self.plan.clear()
+        self.use.setEnabled(False)
         self.work(
             self.voice.pool.unload,
             lambda _: self.report(
@@ -243,14 +256,31 @@ class LabDialog(QDialog):
             return
         self.clips.clear()
         self.names.clear()
-        self.x = None
+        self.x = self.noise = None
+        self.enrollment = []
         super().reject()
 
+    def progress(self, message):
+        self.w.bus.post.emit(
+            lambda: (
+                self.report(message) if self.busy and not self.cancel.is_set() else None
+            )
+        )
+
     def take(self, seconds, done):
+        text = (
+            self.prompt.text()
+            if self.tabs.currentIndex() == 3
+            else "Скажите контрольную фразу"
+        )
+
+        def started(rate):
+            self.progress(f"Идёт запись · {seconds} с · {rate} Гц\n{text}")
+
         self.work(
-            lambda: cal.record_clip(self.voice, seconds, self.cancel),
+            lambda: cal.record_clip(self.voice, seconds, self.cancel, started=started),
             done,
-            f"Идёт запись · {seconds} с",
+            "Открываю микрофон. Подождите…",
         )
 
     def inspect(self, result):
@@ -285,99 +315,174 @@ class LabDialog(QDialog):
         if self.x is None:
             return self.report("Сначала выберите запись.")
 
-        def run():
-            d = wake.Detector(self.db)
-            score = 0
-            for i in range(0, len(self.x) - 511, 512):
-                d.feed(self.x[i : i + 512])
-                score = max(score, d.last_score)
-            lines = [
-                lab.describe(self.x, self.rate),
-                f"Имя {score:.2f} / {d.threshold:.2f}"
-                if d.enabled
-                else "Имя без калибровки",
-            ]
-            for k, item in self.voice.pool.compare(self.x).items():
-                text = item["text"]
-                normalized = clean(activate(text, True))
-                skill, _ = self.w.engine.match(normalized)
-                lines.append(
-                    f"{k} · {item['ms']:.0f} мс · {item['error'] or text or 'пусто'} → {normalized} · {skill.name if skill else 'не определено'}"
-                )
-            return "\n".join(lines)
-
-        self.work(run, self.report)
+        self.work(
+            lambda: lab.compare(
+                self.voice, self.w.engine, self.x, self.rate, self.cancel
+            ),
+            self.report,
+            "Проверяю границы речи и сравниваю движки…",
+        )
 
     def prompt_next(self):
         if self.noise is None:
             text = "Фон · 3 с тишины"
         elif len(self.names) < 10:
             text = f"Имя {len(self.names) + 1}/10 · «Аки» · {cal.NAME_PROMPTS[len(self.names)]} · 3 с"
-        elif len(self.clips) < 19:
+        elif len(self.clips) < len(cal.TRAIN) + len(cal.HOLDOUT):
             n = len(self.clips)
-            text = (
-                "Контроль" if n >= 15 else "Настройка"
-            ) + f" {n + 1}/19 · «{(cal.TRAIN + cal.HOLDOUT)[n]}» · 6 с"
+            prompts, title = cal.TRAIN, "Настройка"
+            if n >= len(cal.TRAIN):
+                n -= len(cal.TRAIN)
+                prompts, title = cal.HOLDOUT, "Контроль"
+            text = f"{title} {n + 1}/{len(prompts)} · «{prompts[n]}» · 6 с"
+            if "можешь пожалуйста" in prompts[n]:
+                text += " · сделайте паузу после «пожалуйста»"
         else:
             text = "Записи готовы. Сравнение может занять несколько минут."
             self.next_button.setText("Сравнить")
         self.prompt.setText(text)
 
     def next_step(self):
-        if len(self.clips) == 19:
+        if len(self.clips) == len(cal.TRAIN) + len(cal.HOLDOUT):
+            self.use.setEnabled(False)
             return self.work(
-                lambda: cal.compare_set(self.voice.pool, self.clips, self.cancel),
+                lambda: cal.recommend(
+                    self.voice.pool,
+                    self.db,
+                    self.noise,
+                    self.names,
+                    self.clips,
+                    self.cancel,
+                    self.progress,
+                ),
                 self.ranking,
+                "Измеряю границы речи, паузы и чувствительность имени…",
             )
 
         def accept(pair):
             x, rate = pair
-            self.report(lab.describe(x, rate))
+            summary = lab.describe(x, rate)
+            self.report(summary)
             if self.noise is None:
-                self.noise = lab.dbfs(x)
-                if self.noise > -35:
-                    self.report(
-                        "Велика громкость фона. Уменьшите усиление или выберите другой вход."
+                if lab.dbfs(x) > -35:
+                    return self.report(
+                        summary
+                        + "\nГромкий фон. Уменьшите усиление или выберите другой вход и повторите запись."
                     )
+                self.noise = x
             elif len(self.names) < 10:
                 try:
                     wake._template(x)
-                    if len(self.names) == 9:
-                        threshold = wake.calibrate(self.db, [*self.names, x])
-                        self.report(
-                            f"Имя настроено. Порог {threshold:.2f}. Для фраз делайте естественные паузы."
-                        )
-                except Exception as exc:
-                    return self.report(str(exc))
+                except ValueError as exc:
+                    return self.report(summary + "\n" + str(exc))
                 self.names.append(x)
+                if len(self.names) == 10:
+                    try:
+                        lengths, _, threshold = wake._prepare(self.names)
+                    except ValueError as exc:
+                        self.names.clear()
+                        self.prompt_next()
+                        return self.report(str(exc))
+                    self.save_names.setEnabled(True)
+                    self.report(
+                        f"Принято образцов имени {len(lengths)}/10 · базовый порог {threshold:.2f}. Продолжайте настройку или сохраните только имя."
+                    )
             else:
                 code, reason = self.voice.profile.input_quality(x)
-                if code in ("INPUT_CLIPPED", "SILENCE") or lab.dbfs(x) < self.noise + 3:
-                    return self.report(reason + " Повторите фразу ближе к микрофону.")
+                if (
+                    code in ("INPUT_CLIPPED", "SILENCE")
+                    or voiced_frames(x) < 10
+                    or lab.dbfs(x) < lab.dbfs(self.noise) + 3
+                ):
+                    return self.report(
+                        summary
+                        + "\n"
+                        + (reason if code != "INPUT_OK" else "Фраза теряется на фоне.")
+                        + " Повторите запись."
+                    )
                 self.clips.append(x)
             self.prompt_next()
 
         self.take(3 if len(self.names) < 10 else 6, accept)
 
+    def save_name(self):
+        if (
+            QMessageBox.question(
+                self,
+                "Образцы имени",
+                "Заменить персональные образцы имени? Сохранятся только зашифрованные признаки. Профиль владельца и настройки движков останутся прежними.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        try:
+            threshold = wake.calibrate(self.db, self.names)
+        except Exception as exc:  # noqa: BLE001 - native failures can include private paths
+            return self.report(f"Не удалось сохранить имя · {type(exc).__name__}")
+        self.report(f"Имя сохранено · базовый порог {threshold:.2f}.")
+
     def ranking(self, result):
-        self.best, scores = result
-        lines = []
+        self.plan, scores, lines, self.enrollment = result
+        lines = list(lines)
         for key, pair in scores.items():
             if isinstance(pair, str):
                 lines.append(key + " · " + pair)
                 continue
             train, test = pair
-            lines.append(
-                f"{key} · настройка WER {train['wer']:.1%} · P50 {train['p50']:.0f} мс · контроль WER {test['wer']:.1%} CER {test['cer']:.1%}"
+            control = (
+                test.get("error")
+                or f"WER {test['wer']:.1%} CER {test['cer']:.1%} P50 {test['p50']:.0f} мс"
             )
-        self.report(
-            "\n".join(lines)
-            + "\nРекомендация · "
-            + (self.best or "недостаточно данных")
-        )
-        self.use.setEnabled(bool(self.best))
+            lines.append(
+                f"{key} · прогрев с загрузкой {train['warm_ms']:.0f} мс · настройка WER {train['wer']:.1%} P50 {train['p50']:.0f} мс RTF {train['rtf']:.2f} · контроль {control}"
+            )
+        if "stt_calibrated" not in self.plan:
+            lines.append("Недостаточно данных для выбора движка.")
+        self.report(self.preview() + "\n\n" + "\n".join(lines))
+        self.use.setEnabled(bool(self.plan))
+
+    def preview(self):
+        labels = {
+            "stt_calibrated": "Основной движок в авторежиме",
+            "stt_primary": "Режим выбора",
+            "stt_backup": "Резервный движок",
+            "min_voice_ms": "Минимум речи, мс",
+            "command_pause_ms": "Пауза, мс",
+            "wake_sensitivity": "Чувствительность имени",
+            "stt_threads": "Потоки Whisper",
+            "highpass": "Ослаблять гул ниже 70 Гц",
+        }
+        changes = [
+            f"{labels[k]} · {'да' if v is True else v}" for k, v in self.plan.items()
+        ]
+        if self.enrollment:
+            changes.append(
+                "Заменить персональные образцы имени. Сохранятся только зашифрованные признаки."
+            )
+        return "Рекомендация\n" + "\n".join(changes) if changes else "Нет рекомендаций."
 
     def adopt(self):
-        self.db.set("stt_calibrated", self.best)
-        self.db.set("stt_primary", "auto")
+        if (
+            not self.plan
+            or QMessageBox.question(
+                self,
+                "Применить настройки?",
+                self.preview(),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        try:
+            if self.enrollment:
+                wake.calibrate(self.db, self.enrollment)
+            for key, value in self.plan.items():
+                self.db.set(key, value)
+        except Exception as exc:  # noqa: BLE001 - native failures can include private paths
+            return self.report(
+                f"Настройки сохранены не полностью · {type(exc).__name__}"
+            )
         self.accept()

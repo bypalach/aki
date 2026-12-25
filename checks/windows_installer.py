@@ -19,7 +19,7 @@ import numpy as np
 
 from aki import __version__
 from aki.conversation import Conversation
-from aki.profile import WESPEAKER_DIM, Profile
+from aki.profile import WESPEAKER_DIM, GuestProfile, Profile
 from aki.storage import Store
 from aki.transfers import fetch
 from checks.windows_launch import show
@@ -144,6 +144,7 @@ def seed_data(root):
             "onboarded": True,
             "anim": False,
             "hard_mute": True,
+            "stt_backup": "small",
             "keep_dialog": True,
         }.items():
             db.set(key, value)
@@ -161,6 +162,13 @@ def seed_data(root):
                     "spk_frames": 350,
                 },
             )
+        guest = GuestProfile(db, 1)
+        for _ in range(3):
+            guest.enroll(samples, {"spk": np.arange(WESPEAKER_DIM), "spk_frames": 350})
+        guest.configure(True, 73)
+        directory = root / "models"
+        directory.mkdir(exist_ok=True)
+        (directory / "Маркер.txt").write_text("local", encoding="utf-8")
         documents = root / "Documents"
         documents.mkdir(exist_ok=True)
         with (documents / "Проверка.txt").open("x", encoding="utf-8") as f:
@@ -174,6 +182,8 @@ def verify_data(root):
             or db.get("verify") is not True
             or db.get("hard_mute") is not True
             or db.get("threshold") != 68
+            or db.get("stt_backup") != "small"
+            or (root / "models/Маркер.txt").read_text(encoding="utf-8") != "local"
             or [r[1] for r in db.rows("memory")] != ["Факт"]
             or (root / "Documents/Проверка.txt").read_text(encoding="utf-8")
             != "Черновик"
@@ -188,6 +198,12 @@ def verify_data(root):
         ]:
             raise RuntimeError("Could not decrypt the temporary conversation.")
         profile = Profile(db)
+        guest = GuestProfile(db, 1)
+        vector = np.arange(WESPEAKER_DIM)
+        if guest.settings() != (True, 73) or not np.allclose(
+            guest.load(), vector / np.linalg.norm(vector)
+        ):
+            raise RuntimeError("The protected guest profile or settings changed.")
         expected = np.full(WESPEAKER_DIM, 1 / np.sqrt(WESPEAKER_DIM))
         if not np.allclose(profile.load(), expected) or np.allclose(
             profile.load(noisy=True), expected

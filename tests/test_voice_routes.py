@@ -558,3 +558,43 @@ def test_leaving_voice_page_hides_pending_wake_preview(window):
     assert "[WAKE_FOUND]" in diagnostics.report(w.db)
     assert not w.probe_pending and not w.wake_preview_timer.isActive()
     assert "PRIVATE" not in w.probe_info.text()
+
+
+@pytest.mark.parametrize("source", ["followup", "continuous"])
+def test_unconfirmed_acoustic_candidate_is_private(window, source):
+    from aki.voice_log import phrase_rows
+
+    w = window
+    for key in ("voice_log", "command_giga"):
+        w.db.set(key, True)
+    w.db.set("verify", False)
+    w.job = Mock()
+    result = phrase("как прошел день", conf=0.2)
+    result.update(acoustic_wake=True, confirm_only=source == "followup")
+    w.heard(source, np.zeros(16000), result)
+    assert not phrase_rows(w.db) and not w.voice_offer
+    assert w.last_voice_step == "CLARIFY"
+    w.job.assert_not_called()
+
+
+def test_isolated_wake_inherits_confirmation(window):
+    result = phrase("аки")
+    result["confirm_only"] = True
+    assert window.heard("continuous", None, result) is True
+    assert result["confirm_next"] and window.last_voice_step == "WAIT"
+
+
+def test_dictionary_takes_precedence_over_automated_discord(window, qtbot):
+    from aki.speech.corrections import save
+
+    w = window
+    save(w.db, "открой дисконт", "открой стим")
+    w.db.set("command_giga", True)
+    w.submit = Mock()
+    w.transcripts.rec.text = Mock()
+    result = phrase("аки открой дисконт")
+    result["discord_command"] = "открой дискорд"
+    w.heard("continuous", np.zeros(16000), result)
+    qtbot.waitUntil(lambda: w.submit.called)
+    w.submit.assert_called_once_with("открой дисконт", "voice")
+    w.transcripts.rec.text.assert_not_called()

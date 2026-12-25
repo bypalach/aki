@@ -106,7 +106,8 @@ def verify(root, review=False):
                     w.hard_mute()
                     if v.capture:
                         v.capture.join(5)
-                    raise TimeoutError(f"Qt {i} {route} did not finish")
+                    codes = [row[1] for row in reversed(db.rows("diagnostic"))]
+                    raise TimeoutError(f"Qt {i} {route} did not finish: {codes} {v.stats}")
                 codes = [row[1] for row in reversed(db.rows("diagnostic"))]
                 print("Qt", i, route, *codes, flush=True)
                 assert w.turn == i and not w.busy and w.microphone == "off"

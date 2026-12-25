@@ -27,7 +27,7 @@ def suggest_model(ram, free):
 
 def speech_capabilities():
     features = {}
-    if sys.platform == "win32":
+    if os.name == "nt":
         import ctypes
 
         present = ctypes.windll.kernel32.IsProcessorFeaturePresent

@@ -53,3 +53,10 @@ def version_file(root):
     if load_version_info_from_text_file(target).toRaw() != info.toRaw():
         raise ValueError("Could not read generated version information")
     return target
+
+
+def project_modules(root):
+    """Return all project modules, regardless of the current import search path."""
+    for path in sorted((root / "aki").rglob("*.py")):
+        module = ".".join(path.relative_to(root).with_suffix("").parts)
+        yield module.removesuffix(".__init__")
