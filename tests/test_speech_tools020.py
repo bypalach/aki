@@ -32,6 +32,7 @@ def window(qtbot, tmp_path):
 )
 def test_real_dialog(window, tool, tab, title):
     seen = []
+    window.voice.pool.limited = True
 
     def inspect():
         dialog = QApplication.activeModalWidget()
@@ -50,6 +51,8 @@ def test_real_dialog(window, tool, tab, title):
     assert len(seen) == 1 and seen[0][0] and title in seen[0][1] and seen[0][2] == tab
     assert window.speech_tool is None
     assert window.voice.capture is None
+    if tool == "lab":
+        assert not window.voice.pool.limited
 
 
 def test_exclusive(window):

@@ -8,6 +8,7 @@ import pytest
 
 from aki.speech import calibration as cal
 from aki.speech import lab
+from aki.speech.capture import Stats
 
 PROMPTS = cal.TRAIN + cal.HOLDOUT
 
@@ -221,16 +222,7 @@ def test_preview_needs_consent(qtbot, tmp_path, monkeypatch):
         w.db = db
         w.voice = SimpleNamespace(
             pool=Pool(),
-            stats=SimpleNamespace(
-                rate=16000,
-                queued=0,
-                lost=0,
-                segment=0,
-                start=0,
-                end=0,
-                wake_score=0,
-                latency_ms=0,
-            ),
+            stats=Stats(rate=16000),
         )
         qtbot.addWidget(w)
         dialog = LabDialog(w)

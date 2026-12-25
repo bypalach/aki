@@ -1510,6 +1510,9 @@ class Window(QMainWindow):
         else:
             from .speech.lab_ui import LabDialog
 
+            # The lab benchmarks the selected hardware. Drop any temporary
+            # fullscreen limits left by the last live request.
+            self.voice.pool.limited = False
             dialog = LabDialog(self)
             dialog.tabs.setCurrentIndex(tab)
         self.speech_tool = dialog
@@ -2178,7 +2181,7 @@ class Window(QMainWindow):
         l.addWidget(
             label(
                 "Установите GigaAM v4 в «Моделях ИИ». Используется при другом основном движке. "
-                "Для спорных фраз AKI предложит уточнение на ПК. Без модели остаётся Vosk.",
+                "Если основной движок другой, AKI может предложить вариант GigaAM на ПК.",
                 "muted",
                 True,
             )
@@ -2953,7 +2956,7 @@ class Window(QMainWindow):
             )
         if not self.model_status.text():
             self.model_status.setText(
-                "Русский голос встроен. Для микрофона нужны Речь RU, WeSpeaker и VAD · 75 МБ."
+                "Русский голос встроен. Стартовый набор с Vosk, WeSpeaker и VAD · 75 МБ."
                 if self.voice.has_builtin()
                 else "Речь RU, WeSpeaker, VAD и TTS   •   115,1 МБ   •   для личного использования"
             )
