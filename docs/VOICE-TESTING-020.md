@@ -40,6 +40,8 @@ python -m checks.voice_routes $Models --review
 python -m checks.voice_routes $Models --review --warmup
 python -m checks.voice_report $Models
 python -m checks.bench_stt020 $Models --only vosk giga small
+python -m checks.bench_stt020 $Models --only small --threads 1 --beam 1
+python -m checks.bench_stt020 $Models --only small --threads 1 --beam 3
 python -m aki.speech.benchmark $Models .\test.wav --reference .\test.txt --repeats 5
 ```
 
