@@ -44,7 +44,7 @@ from .core import WAKE, clean, activate
 from . import diagnostics as diag
 from .storage import Store, SECRET
 from .basic import safe_url, number
-from .voice import Voice, devices
+from .voice import REQUEST_SECONDS, Voice, devices
 from . import audio_status
 from .audio_status import Issue
 from .profile import DEFAULT_THRESHOLD, VoiceError
@@ -270,7 +270,7 @@ class Window(QMainWindow):
         if not self.quitting:
             fn()
 
-    def job(self, fn, done=lambda v: None, failed=None):
+    def job(self, fn, done=lambda v: None, failed=None, *, native=False):
         def worker():
             try:
                 value = fn()
@@ -284,7 +284,11 @@ class Window(QMainWindow):
                 except RuntimeError:
                     pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        # CPython must not tear down native speech libraries while a worker
+        # is still inside ONNX Runtime. Joining happens outside the Qt loop.
+        thread = threading.Thread(target=worker, daemon=not native)
+        thread.start()
+        return thread
 
     def error(self, text):
         # Asynchronous audio and download errors must not erase a text answer.
@@ -1215,8 +1219,13 @@ class Window(QMainWindow):
             )
 
         def route(command, uncertain=False):
+            deadline = time.monotonic() + REQUEST_SECONDS
+
             def finish(proposal):
                 if not current():
+                    return
+                if time.monotonic() >= deadline:
+                    self.voice_step("ASR_TIMEOUT")
                     return
                 if proposal and not self.engine.sleeping:
                     self.offer_command(proposal, current)
@@ -1269,7 +1278,7 @@ class Window(QMainWindow):
                     step("GIGA_FAIL")
                     return None
 
-            self.job(check, finish)
+            self.job(check, finish, native=True)
 
         def journal(state):
             if (

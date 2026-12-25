@@ -277,3 +277,38 @@ def test_interrupt_only_stops_speech_after_owner_check(window):
     assert window.voice.epoch == epoch + 1
     window.submit.assert_not_called()
     window.transcripts.rec.text.assert_not_called()
+
+
+def test_native_review_can_drain_without_tearing_down_runtime(window, qtbot):
+    ready = threading.Event()
+    release = threading.Event()
+    workers = []
+
+    def load(*args, **kwargs):
+        workers.append(threading.current_thread())
+        ready.set()
+        assert release.wait(5)
+        return "Аки, открой настройки USB."
+
+    window.transcripts.rec.text.side_effect = load
+    try:
+        window.heard("continuous", AUDIO, phrase())
+        qtbot.waitUntil(ready.is_set, timeout=2500)
+        assert not workers[0].daemon
+        window.hard_mute()
+        assert window.voice.cancel.is_set()
+    finally:
+        release.set()
+    workers[0].join(3)
+    assert not workers[0].is_alive()
+    qtbot.wait(20)
+    window.submit.assert_not_called()
+    assert not window.voice_offer
+
+
+def test_expired_review_cannot_dispatch_original_or_offer(window, monkeypatch, qtbot):
+    monkeypatch.setattr("aki.ui.REQUEST_SECONDS", 0)
+    window.heard("continuous", AUDIO, phrase())
+    qtbot.waitUntil(lambda: window.last_voice_step == "ASR_TIMEOUT", timeout=2500)
+    assert not window.voice_offer
+    window.submit.assert_not_called()

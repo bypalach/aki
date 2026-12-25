@@ -504,7 +504,7 @@ class Voice:
         self.stop()
         self.cancel = threading.Event()
         self.capture = threading.Thread(
-            target=self.run_capture, args=(mode,), daemon=True
+            target=self.run_capture, args=(mode,), daemon=False
         )
         self.capture.start()
 
@@ -1151,7 +1151,7 @@ class Voice:
                     self.playing.clear()
                     self.notify("speech", "Ожидание")
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=False).start()
 
     def invite(self, seconds):
         if type(seconds) is int and 3 <= seconds <= 30:

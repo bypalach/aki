@@ -33,10 +33,13 @@ python -m checks.soak020 $Models --burst-only
 python -m checks.soak020 $Models --voice ru+m3 --hours 8
 python -m checks.soak020 $Models --voice ru+f3 --hours 8
 python -m checks.voice_routes $Models --review
+python -m checks.voice_routes $Models --review --warmup
 python -m checks.voice_report $Models
 python -m checks.bench_stt020 $Models --only vosk giga small
 python -m aki.speech.benchmark $Models .\test.wav --reference .\test.txt --repeats 5
 ```
+
+Флаг --warmup включает отдельное измерение загрузки и прогрева GigaAM перед проверкой спорного запроса. Без него тест включает первый холодный запуск в срок обработки.
 
 Для сравнения старых версий подготовьте локальные деревья с папкой aki из коммитов 74483c9 и c9cf4e6. Сценарий использует только доверенные локальные исходники. Кэш создаётся из синтетических образцов теста. Эти файлы не входят в приложение.
 

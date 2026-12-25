@@ -436,7 +436,13 @@ def main():
             return 0
         w = Window(Store(root))
         w.show()
-        return app.exec()
+        try:
+            return app.exec()
+        finally:
+            # System shutdown and a direct QApplication.quit may skip closeEvent.
+            w.voice.stop()
+            w.voice.mute()
+            w.transcripts.stop()
     except Exception:
         if test:
             with output.open("a", encoding="utf-8") as f:

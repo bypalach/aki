@@ -262,4 +262,4 @@ class Transcripts:
                 return w.error("Речь не обнаружена.")
             Draft(w, text, model).open()
 
-        w.job(compute, finish, lambda error: finish(None, error))
+        w.job(compute, finish, lambda error: finish(None, error), native=True)

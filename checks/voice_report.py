@@ -20,14 +20,14 @@ from aki.storage import Store
 from checks.pcm_input import callback_driver
 from aki.voice import resample
 from aki.voice_log import phrase_rows
-from checks.voice_routes import blocks
+from checks.voice_routes import blocks, warm_review
 
 
 def reject(*args, **kwargs):
     raise AssertionError("Not allowed in this test")
 
 
-def verify(root):
+def verify(root, *, warmup=False):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -174,6 +174,8 @@ def verify(root):
                 assert ("WAIT" in codes) == (len(words) == 2)
             run("ONCE", ["Открой диспетчер задач"], "DONE")
             task.assert_called_once_with("Taskmgr.exe")
+            if warmup:
+                warm_review(v)
             # In this particular clip the short manual phrase is ambiguous.
             # Simulate both choices on a verified prompt. No real launcher is used.
             run("ONCE", ["Открой дискорд"], "GIGA_PROPOSAL")
@@ -216,4 +218,4 @@ def verify(root):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    verify(Path(sys.argv[1]), warmup="--warmup" in sys.argv[2:])

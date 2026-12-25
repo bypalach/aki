@@ -146,7 +146,7 @@ class Gate:
     def voice_step(self, code):
         self.steps.append(code)
 
-    def job(self, check, finish):
+    def job(self, check, finish, *, native=False):
         finish(check())
 
     def decode(self, key, segment):

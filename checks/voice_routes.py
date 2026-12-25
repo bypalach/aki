@@ -26,7 +26,13 @@ def blocks(data):
         yield silence, False
 
 
-def verify(root, review=False):
+def warm_review(voice):
+    # Measure cold initialization separately, outside the request deadline.
+    elapsed = voice.pool.backends["giga"].warmup()
+    print(f"GigaAM load and warmup {elapsed:.0f} ms", flush=True)
+
+
+def verify(root, review=False, *, warmup=False):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -40,7 +46,7 @@ def verify(root, review=False):
         w.show()
         v = w.voice
         v.root = v.rec.root = v.pool.root = root
-        db.set("stt_primary","vosk")
+        db.set("stt_primary", "vosk")
         v.builtin = root / "v4_ru.pt"
         w.transcripts.rec.root = root
         detector = vad(root)
@@ -107,7 +113,9 @@ def verify(root, review=False):
                     if v.capture:
                         v.capture.join(5)
                     codes = [row[1] for row in reversed(db.rows("diagnostic"))]
-                    raise TimeoutError(f"Qt {i} {route} did not finish: {codes} {v.stats}")
+                    raise TimeoutError(
+                        f"Qt {i} {route} did not finish: {codes} {v.stats}"
+                    )
                 codes = [row[1] for row in reversed(db.rows("diagnostic"))]
                 print("Qt", i, route, *codes, flush=True)
                 assert w.turn == i and not w.busy and w.microphone == "off"
@@ -129,6 +137,8 @@ def verify(root, review=False):
                 stream.read.side_effect = blocks(data)
                 db.remove("diagnostic")
                 w.command_giga.click()
+                if warmup:
+                    warm_review(v)
                 w.background_button.click()
                 end = time.monotonic() + 30
                 try:
@@ -159,4 +169,6 @@ def verify(root, review=False):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), "--review" in sys.argv[2:])
+    verify(
+        Path(sys.argv[1]), "--review" in sys.argv[2:], warmup="--warmup" in sys.argv[2:]
+    )

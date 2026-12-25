@@ -97,6 +97,16 @@ jobs:
             dist/diagnostics.*
           if-no-files-found: error
           retention-days: 7
+      - name: Save the installer separately for a smaller download
+        uses: actions/upload-artifact@v4
+        with:
+          name: AKI-Setup-x64
+          path: |
+            dist/AKI-Setup.exe
+            dist/AKI-Setup.exe.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify local commands from the Qt window on Windows
         if: inputs.command_probe
         shell: pwsh
