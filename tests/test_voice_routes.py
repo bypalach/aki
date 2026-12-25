@@ -155,7 +155,9 @@ def test_slow_command_after_wake_in_main_window(
 ):
     w = window
     now = 100
-    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    clock = Mock(monotonic=lambda: now)
+    monkeypatch.setattr("aki.voice.time", clock)
+    monkeypatch.setattr("aki.ui.time", clock)
     w.engine.ai.load = Mock(side_effect=AssertionError("Unexpected Qwen"))
 
     def decode(*args, **kwargs):

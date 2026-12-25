@@ -440,6 +440,7 @@ def main():
             return app.exec()
         finally:
             # System shutdown and a direct QApplication.quit may skip closeEvent.
+            w.quitting = True
             w.voice.stop()
             w.voice.mute()
             w.transcripts.stop()

@@ -880,7 +880,14 @@ class Voice:
                         self.stats.latency_ms = 1000 * (time.monotonic() - started)
                         if hit and not speaking:
                             result["acoustic_wake"] = True
-                        if capture and time.monotonic() - captured_at > REQUEST_SECONDS:
+                        # Carry the same absolute budget through verification,
+                        # Qt delivery and the optional second recognition pass.
+                        expires = captured_at + REQUEST_SECONDS
+                        if command_input:
+                            if follow_until:
+                                expires = min(expires, until)
+                            result["request_deadline"] = expires
+                        if (capture or command_input) and time.monotonic() >= expires:
                             self.notify("voice_step", "ASR_TIMEOUT")
                             follow_until = self.manual_until = 0
                             if mode != "continuous":
@@ -918,14 +925,6 @@ class Voice:
                             once = mode == "continuous" and time.monotonic() < deadline
                             if self.manual_until == deadline:
                                 self.manual_until = 0
-                            # Keep the total response bounded by the ordinary
-                            # single-request budget even if the decoder stalls.
-                            if follow_until and time.monotonic() >= until:
-                                self.notify("voice_step", "ASR_TIMEOUT")
-                                follow_until = 0
-                                if mode == "once":
-                                    break
-                                continue
                             # One segment consumes the wake even if verification fails.
                             # Its samples are never merged with the shorter wake word.
                             source = (

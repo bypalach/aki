@@ -246,7 +246,7 @@ class LabDialog(QDialog):
             else:
                 done(result)
 
-        self.w.job(fn, finish, lambda message: finish(error=message))
+        self.w.job(fn, finish, lambda message: finish(error=message), native=True)
 
     def reject(self):
         self.cancel.set()

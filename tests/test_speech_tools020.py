@@ -67,3 +67,41 @@ def test_unavailable_mobile_adapter(monkeypatch):
 
     monkeypatch.setattr("psutil.net_if_stats", Mock(side_effect=PermissionError()))
     assert adapters() == []
+
+
+@pytest.mark.parametrize("tool", ["users", "lab"])
+def test_modal_exit_cancels_native_work(window, tool, monkeypatch, qtbot):
+    import threading
+
+    from aki.speech.lab_ui import LabDialog
+    from aki.speech.users_ui import UsersDialog
+
+    entered = threading.Event()
+    workers = []
+    done = Mock()
+    dialogs = []
+
+    def early_exit(dialog):
+        dialogs.append(dialog)
+
+        def run():
+            workers.append(threading.current_thread())
+            entered.set()
+            dialog.cancel.wait(5)
+
+        start = dialog.work if tool == "lab" else dialog.run
+        start(run, done)
+        assert entered.wait(3)
+        # Like ending the nested Qt loop before QDialog.reject was called.
+
+    monkeypatch.setattr(LabDialog if tool == "lab" else UsersDialog, "exec", early_exit)
+    try:
+        window.speech_dialog(tool)
+        assert dialogs[0].cancel.is_set()
+        assert not workers[0].daemon
+    finally:
+        dialogs[0].cancel.set()
+        workers[0].join(3)
+    assert not workers[0].is_alive()
+    qtbot.waitUntil(lambda: not dialogs[0].busy)
+    done.assert_not_called()

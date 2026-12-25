@@ -140,7 +140,7 @@ class UsersDialog(QDialog):
                 return
             self.refresh(error or done(value))
 
-        self.host.job(task, finish, lambda message: finish(error=message))
+        self.host.job(task, finish, lambda message: finish(error=message), native=True)
 
     def reject(self):
         if self.busy:

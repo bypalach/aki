@@ -208,3 +208,32 @@ def test_slow_followup_still_respects_stop_and_mute(capture, monkeypatch, cancel
     voice.recognize = decode
     voice.listen("continuous")
     assert deliveries == [("continuous", "аки")]
+
+
+def test_followup_passes_original_budget_to_review(capture, monkeypatch):
+    voice, stream, _, _ = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    received = []
+
+    def hear(mode, audio, result):
+        received.append((mode, result["request_deadline"]))
+        return mode == "once"
+
+    def read(_):
+        nonlocal now
+        now += 2
+        return BLOCK
+
+    def decode(*_):
+        nonlocal now
+        now += 3 if not received else 12
+        return {"text": "аки" if not received else "открой настройки"}
+
+    stream.read.side_effect = read
+    voice.recognize = decode
+    voice.heard = hear
+    voice.listen("once")
+    # First segment at t=102, invitation starts at t=105. Follow-up received
+    # at t=107 and decoded by t=119, leaving only 4 seconds for a review.
+    assert received == [("once", 120), ("followup", 123)]

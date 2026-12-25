@@ -1218,14 +1218,22 @@ class Window(QMainWindow):
                 and not self.db.get("hard_mute", False)
             )
 
-        def route(command, uncertain=False):
-            deadline = time.monotonic() + REQUEST_SECONDS
+        # A review is part of the original request. Only the explicit
+        # confirmation dialog has a separate timeout once it is on screen.
+        deadline = time.monotonic() + REQUEST_SECONDS
+        deadline = min(deadline, result.get("request_deadline", deadline))
 
+        def deliverable():
+            if not current():
+                return False
+            if time.monotonic() >= deadline:
+                self.bus.event.emit("voice_step", "ASR_TIMEOUT")
+                return False
+            return True
+
+        def route(command, uncertain=False):
             def finish(proposal):
-                if not current():
-                    return
-                if time.monotonic() >= deadline:
-                    self.voice_step("ASR_TIMEOUT")
+                if not deliverable():
                     return
                 if proposal and not self.engine.sleeping:
                     self.offer_command(proposal, current)
@@ -1264,6 +1272,8 @@ class Window(QMainWindow):
 
             def check():
                 try:
+                    if time.monotonic() >= deadline:
+                        return None
                     return review(
                         self.engine,
                         command,
@@ -1387,7 +1397,7 @@ class Window(QMainWindow):
                 if request.get("guest"):
 
                     def guest_reply():
-                        if current() and not self.engine.sleeping:
+                        if deliverable() and not self.engine.sleeping:
                             self.voice_step("GUEST")
                             self.write_answer(
                                 self.engine.quick_reply(cmd, "voice"), True
@@ -1420,7 +1430,7 @@ class Window(QMainWindow):
                             self.bus.post.emit(
                                 lambda: (
                                     self.offer_command(offer, current, acoustic=True)
-                                    if current()
+                                    if deliverable()
                                     else None
                                 )
                             )
@@ -1528,6 +1538,11 @@ class Window(QMainWindow):
         try:
             dialog.exec()
         finally:
+            # Application exit can unwind the nested event loop without
+            # calling reject(). Cancel before releasing the active dialog.
+            if getattr(dialog, "busy", False):
+                dialog.cancel.set()
+                self.voice.pool.cancel()
             self.speech_tool = None
             delay = self.db.get("command_pause_ms")
             if type(delay) is int and 450 <= delay <= 1500:

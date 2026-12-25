@@ -312,3 +312,31 @@ def test_expired_review_cannot_dispatch_original_or_offer(window, monkeypatch, q
     qtbot.waitUntil(lambda: window.last_voice_step == "ASR_TIMEOUT", timeout=2500)
     assert not window.voice_offer
     window.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("response", ["", "Аки, открой настройки USB."])
+def test_review_shares_first_decoder_deadline(window, monkeypatch, qtbot, response):
+    # The first pass took 12 s. The second pass alone fits in 18 s, together
+    # they do not. Neither the old command nor an alternative can be sent.
+    now = 112
+    monkeypatch.setattr("aki.ui.time", Mock(monotonic=lambda: now))
+
+    def read(*args, **kwargs):
+        nonlocal now
+        now += 12
+        return response
+
+    window.transcripts.rec.text.side_effect = read
+    window.heard("continuous", AUDIO, dict(phrase(), request_deadline=118))
+    qtbot.waitUntil(lambda: window.last_voice_step == "ASR_TIMEOUT", timeout=2500)
+    window.transcripts.rec.text.assert_called_once()
+    window.submit.assert_not_called()
+    assert window.voice_offer is None
+
+
+def test_expired_acoustic_offer_is_not_shown(window, qtbot):
+    result = dict(phrase("аки который час"), confirm_only=True, request_deadline=0)
+    window.heard("continuous", AUDIO, result)
+    qtbot.waitUntil(lambda: window.last_voice_step == "ASR_TIMEOUT", timeout=2500)
+    window.submit.assert_not_called()
+    assert window.voice_offer is None

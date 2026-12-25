@@ -1,6 +1,7 @@
 """Synthetic speech through both Qt microphone controls using a private PCM source."""
 
 import os
+import re
 import sys
 import time
 from contextlib import closing
@@ -147,7 +148,15 @@ def verify(root, review=False, *, warmup=False):
                         if w.voice_offer:
                             assert w.turn == len(trials)
                             assert task.call_count == 1
-                            assert "vpn" in w.voice_offer.text().lower()
+                            # GigaAM can spell VPN with either alphabet. Verify the
+                            # exact displayed destination before the simulated consent.
+                            prompt = w.voice_offer.text()
+                            shown = re.fullmatch(
+                                r"Имеется в виду «([^«»]+)»[?]", prompt
+                            )
+                            assert shown, prompt
+                            skill, _ = w.engine.match(shown[1])
+                            assert skill and skill.name == "place_network-vpn", prompt
                             w.voice_offer.button(QMessageBox.Yes).click()
                         if w.turn == len(trials) + 1 and not w.busy:
                             break
