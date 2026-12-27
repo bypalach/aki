@@ -863,6 +863,10 @@ class Window(QMainWindow):
             elif self.microphone != "off":
                 s = "Слушаю"
         if s == self.core.state:
+            # Starting the device and receiving its final mode both map to
+            # listening. Only the latter tells us if this is a manual request.
+            if s == "Слушаю":
+                self.frame_rate()
             return
         self.core.envelope.reset()
         self.core.state = self.floating.state = s
@@ -1012,10 +1016,11 @@ class Window(QMainWindow):
                 return
             self.mic_snapshot = snapshot
             self.update_start_hint()
+            previous, self.microphone = self.microphone, value
             if value in ("continuous", "once", "probe", "wake_test", "level", "enroll"):
                 self.voice_step("INPUT")
             elif value == "off":
-                if self.microphone != "off":
+                if previous != "off":
                     diag.trace(self.db, "INPUT_END")
                 if self.input_issue:
                     self.voice_step(self.input_issue.name)
@@ -1028,7 +1033,6 @@ class Window(QMainWindow):
                     "WAIT",
                 ):
                     self.voice_step("MIC_OFF")
-            self.microphone = value
             if value == "off" and getattr(self, "restart_input", False):
                 self.restart_input = False
                 QTimer.singleShot(100, self, self.resume_input)
@@ -2413,7 +2417,8 @@ class Window(QMainWindow):
             11, "Производительность", "mode", MODES[1], MODES, self.animations
         )
         self.pref(11, "Анимация", "anim", True, after=self.animations).setToolTip(
-            "Плавная смена страниц, подсветка кнопок и волна в такт речи"
+            "Плавная смена страниц, подсветка кнопок и волна в такт речи. "
+            "В экономичном и игровом режимах волна в ожидании неподвижна."
         )
         self.pref(
             11, "Непрозрачность виджета, %", "opacity", 90, (20, 100), self.animations
@@ -2660,9 +2665,19 @@ class Window(QMainWindow):
     def frame_rate(self):
         mode = self.db.get("mode", MODES[1])
         eco = mode in (MODES[0], "Игровой") or self.last_game
+        state = self.core.state
+        idle = state in ("Сон", "Ожидание") or (
+            state == "Слушаю" and self.microphone in ("starting", "continuous")
+        )
+        # Keep state captions, input levels and wake events live. Only the
+        # decorative ribbon should sleep during economy/game standby.
+        animate = self.db.get("anim", True) and not (eco and idle)
+        self.voice.visualize_input = animate and state == "Слушаю"
+        if not animate:
+            self.core.envelope.reset()
         for c in (self.core, self.floating, self.bars):
-            if c.anim:
-                state = self.core.state
+            c.anim = animate
+            if animate:
                 interval = (
                     180
                     if state == "Сон"
@@ -2674,9 +2689,10 @@ class Window(QMainWindow):
                     if mode == MODES[2]
                     else 25
                 )
-                c.timer.setInterval(interval)
                 if c.isVisible():
-                    c.timer.start()
+                    c.timer.start(interval)
+                else:
+                    c.timer.setInterval(interval)
             else:
                 c.timer.stop()
             c.update()
@@ -2690,14 +2706,14 @@ class Window(QMainWindow):
 
     def animations(self):
         active = self.db.get("anim", True)
-        transitions = active and self.db.get("mode") != MODES[0] and not self.last_game
+        transitions = (
+            active
+            and self.db.get("mode") not in (MODES[0], "Игровой")
+            and not self.last_game
+        )
         self.setProperty("transitions", transitions)
         if not transitions:
             self.finish_transitions()
-        if not active:
-            self.core.envelope.reset()
-        for c in (self.core, self.floating, self.bars):
-            c.anim = active
         self.frame_rate()
         self.floating.setWindowOpacity(self.db.get("opacity", 90) / 100)
 

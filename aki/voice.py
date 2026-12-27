@@ -463,6 +463,7 @@ class Voice:
     def __init__(self, db, notify, meter, heard, *, output_meter=None):
         self.db, self.notify, self.meter, self.heard = db, notify, meter, heard
         self.output_meter = output_meter
+        self.visualize_input = True
         self.root = model_root(db)
         self.rec = Recognizer(self.root)
         from .speech.backends import Pool
@@ -746,7 +747,8 @@ class Voice:
 
                 def observe(x, speaking):
                     nonlocal blocks, signal, quiet
-                    self.meter(spectrum(x))
+                    if self.visualize_input:
+                        self.meter(spectrum(x))
                     if not speaking and mode in (
                         "once",
                         "continuous",

@@ -54,7 +54,13 @@ class Draft(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 22, 22, 22)
         layout.setSpacing(14)
-        layout.addWidget(label("ЧЕРНОВИК    /    " + name.upper(), "tag"))
+        self.correct = button("По словарю", self.apply_selection, "chip")
+        self.correct.setToolTip(
+            "Заменить только выделенное имя или сокращение. Отмена — Ctrl+Z."
+        )
+        # Four actions in one row force the dialog past 740 px on Windows.
+        title = label("ЧЕРНОВИК    /    " + name.upper(), "tag", True)
+        layout.addWidget(row(title, None, self.correct))
         self.help = label(
             "Проверьте текст. Отправка и сохранение требуют отдельного действия.",
             "muted",
@@ -72,17 +78,10 @@ class Draft(QDialog):
         self.to_entry.setToolTip(
             "Перенести выделенный фрагмент или весь текст без отправки"
         )
-        self.correct = button("По словарю", self.apply_selection, "chip")
-        self.correct.setToolTip(
-            "Заменить только выделенное имя или сокращение. Отмена — Ctrl+Z."
-        )
-        self.correct.setAutoDefault(False)
         self.discard = button("Закрыть", self.reject)
-        for b in (self.to_entry, self.save_button, self.discard):
+        for b in (self.to_entry, self.save_button, self.correct, self.discard):
             b.setAutoDefault(False)
-        layout.addWidget(
-            row(self.to_entry, self.save_button, self.correct, None, self.discard)
-        )
+        layout.addWidget(row(self.to_entry, self.save_button, None, self.discard))
         self.editor.setFocus()
 
     def apply_selection(self):

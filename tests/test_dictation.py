@@ -254,7 +254,7 @@ def test_narrow_wav_draft_and_selection(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: w.findChild(Draft) is not None)
     d = w.findChild(Draft)
     assert d.width() <= 740 and d.height() <= 470
-    for button in (d.to_entry, d.save_button, d.discard):
+    for button in (d.to_entry, d.save_button, d.correct, d.discard):
         assert button.isVisible() and d.rect().contains(
             button.mapTo(d, button.rect().center())
         )
@@ -351,13 +351,34 @@ def test_file_picker_cannot_compete_with_live_dictation(window, monkeypatch, mod
     choose.assert_called_once()
 
 
-def test_editing_a_wav_never_opens_manual_command_window(window):
+def test_editing_a_wav_never_opens_manual_command_window(window, qapp, qtbot):
     w = window
     w.event_received("mic", "continuous")
     d = Draft(w, "поставь таймер", "Vosk")
     d.open()
+    assert qapp.activeModalWidget() == d
     w.hotkey()
     assert w.voice.manual_until == 0
     d.reject()
+    qtbot.waitUntil(lambda: qapp.activeModalWidget() is None)
     w.hotkey()
     assert w.voice.manual_until > 0
+
+
+def test_wide_button_metrics_do_not_expand_draft(window, qapp):
+    window.resize(740, 470)
+    d = Draft(window, "Уточни имя", GIGA)
+    buttons = (d.to_entry, d.save_button, d.correct, d.discard)
+    # The width hints from the Windows font and style exceed the Linux ones.
+    for action in buttons:
+        action.setMinimumWidth(185)
+    d.open()
+    try:
+        qapp.processEvents()
+        assert d.minimumSizeHint().width() <= window.width()
+        assert d.width() <= window.width() and d.height() <= window.height()
+        for action in buttons:
+            assert action.isVisible() and not action.autoDefault()
+            assert d.rect().contains(action.mapTo(d, action.rect().bottomRight()))
+    finally:
+        d.reject()

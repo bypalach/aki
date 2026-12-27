@@ -183,3 +183,56 @@ def test_real_output_path_schedules_stereo_bands_without_input(
         gate.set()
     qtbot.waitUntil(lambda: w.core.state == "Ожидание")
     assert not w.core.envelope.frames and not w.voice.playing.is_set()
+
+
+@pytest.mark.parametrize("mode", [MODES[0], "Игровой", "fullscreen"])
+def test_quiet_ribbon_keeps_microphone_and_wake_status(window, qapp, mode):
+    w = window
+    if mode == "fullscreen":
+        w.health((0, 100, True))
+    else:
+        w.db.set("mode", mode)
+        w.animations()
+    assert not w.core.timer.isActive()
+    w.event_received("mic", "starting")
+    w.event_received("mic", "continuous")
+    w.toggle_widget()
+    w.navigate(1)
+    w.navigate(0)
+    qapp.processEvents()
+    assert not w.core.timer.isActive() and not w.floating.timer.isActive()
+    assert not w.voice.visualize_input
+    assert w.mic_light.active and w.floating.mic == "continuous"
+    assert w.state_text.text() == "Ожидаю обращения"
+    w.voice_step("WAKE_CANDIDATE")
+    assert w.state_text.text() == "Проверяю имя"
+    w.voice_step("NAME")
+    w.set_state("Ожидание")
+    assert w.state_text.text() == "Имя обнаружено"
+    w.event_received("speech", "Ответ")
+    assert w.core.timer.isActive() and w.floating.timer.isActive()
+    w.event_received("speech", "Ожидание")
+    assert not w.core.timer.isActive()
+    w.event_received("mic", "off")
+    w.event_received("mic", "starting")
+    w.event_received("mic", "once")
+    assert w.core.timer.isActive() and w.voice.visualize_input
+    assert w.state_text.text() == "Слушаю"
+    w.event_received("mic", "off")
+    if mode == "fullscreen":
+        w.health((0, 100, False))
+    else:
+        w.db.set("mode", MODES[1])
+        w.animations()
+    assert w.core.timer.isActive() and w.db.get("anim", True)
+
+
+def test_game_exit_respects_disabled_animations(window):
+    w = window
+    w.db.set("anim", False)
+    w.animations()
+    w.health((0, 100, True))
+    w.health((0, 100, False))
+    w.event_received("mic", "once")
+    w.event_received("speech", "Ответ")
+    assert not w.voice.visualize_input and not w.core.timer.isActive()
