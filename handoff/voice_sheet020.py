@@ -68,7 +68,7 @@ __RIBBON__
 <p>Для каждого условия сохраняйте отдельную таблицу. Для повторной загрузки используйте исходный файл TSV, созданный здесь. После закрытия вкладки несохранённые данные исчезнут.</p>
 </details>
 <footer><small>Лист не обращается к микрофону или сети. Записи и расшифровки не нужны.</small>
-<button id="load">Загрузить TSV</button><input hidden id="file" type="file" accept=".tsv"><button id="save">Сохранить серию</button></footer>
+<button id="saved" hidden>Файл сохранён</button><button id="load">Загрузить TSV</button><input hidden id="file" type="file" accept=".tsv"><button id="save">Сохранить серию</button></footer>
 </main>
 <script>
 "use strict";
@@ -83,6 +83,10 @@ const series=modes.map(()=>rows.map(()=>({code:"",score:""})));
 let mode=0,index=0;
 const cursors=[0,0];
 const dirty=[false,false];
+const pending=[false,false];
+function changed(){
+ dirty[mode]=true;pending[mode]=false;by("saved").hidden=true;
+}
 const found=row=>row.code==="WAKE_FOUND";
 function rate(n,total){
  return total ? n+" / "+total+" · "+(100*n/total).toLocaleString("ru-RU",{maximumFractionDigits:1})+"%" : "—";
@@ -114,6 +118,7 @@ function show(note=""){
  });
  by("quiet").textContent=dirty[0]?"Тишина •":"Тишина";
  by("noise").textContent=dirty[1]?"Умеренный шум •":"Умеренный шум";
+ by("saved").hidden=!pending[mode];
  by("save").textContent=dirty[mode]?"Сохранить серию •":"Сохранить серию";
 }
 function valid(score){return !score || /^(?:0(?:[.,]\d{1,3})?|1(?:[.,]0{1,3})?)$/.test(score)}
@@ -121,7 +126,7 @@ function commit(){
  const value=by("score").value.trim();
  if(!valid(value)){by("answer").textContent="Введите сходство от 0 до 1 или оставьте поле пустым.";by("score").focus();return false}
  const item=series[mode][index];
- if(item.score!==value)dirty[mode]=true;
+ if(item.score!==value)changed();
  item.score=value;
  return true;
 }
@@ -140,7 +145,7 @@ for(const [code,title] of Object.entries(labels)){
  b.onclick=()=>{
   if(!commit())return;
   const list=series[mode];
-  list[index].code=code;dirty[mode]=true;
+  list[index].code=code;changed();
   const next=firstBlank(list,index);
   if(next<0){show("Серия заполнена. Сохраните таблицу.");return}
   index=next;show();
@@ -151,10 +156,10 @@ rows.forEach((_,i)=>{
  const b=document.createElement("button");
  b.onclick=()=>go(i);by("map").append(b);
 });
-by("score").oninput=()=>{dirty[mode]=true};
+by("score").oninput=changed;
 by("quiet").onclick=()=>change(0);by("noise").onclick=()=>change(1);
 by("prev").onclick=()=>go(index-1);by("next").onclick=()=>go(index+1);
-by("clear").onclick=()=>{series[mode][index]={code:"",score:""};dirty[mode]=true;show()};
+by("clear").onclick=()=>{series[mode][index]={code:"",score:""};changed();show()};
 by("save").onclick=()=>{
  if(!commit())return;
  const data=rows.map((row,i)=>{
@@ -166,7 +171,11 @@ by("save").onclick=()=>{
  a.href=URL.createObjectURL(new Blob(["\ufeff",text],{type:"text/tab-separated-values;charset=utf-8"}));
  a.download="AKI-"+(mode?"noise":"quiet")+".tsv";a.click();
  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
- dirty[mode]=false;show("Проверьте, что таблица сохранена в загрузках.");
+ pending[mode]=true;show("Проверьте загрузки и нажмите «Файл сохранён», когда увидите там таблицу.");
+};
+by("saved").onclick=()=>{
+ if(!pending[mode])return;
+ pending[mode]=false;dirty[mode]=false;show("Сохранение подтверждено.");
 };
 by("load").onclick=()=>by("file").click();
 by("file").onchange=async e=>{
@@ -186,8 +195,11 @@ by("file").onchange=async e=>{
    if(fields[7] !== (code?String(+(code==="WAKE_FOUND")):"—"))throw Error();
    return {code,score};
   });
-  if(!commit() || (dirty[m]&&!confirm("Заменить несохранённую серию «"+modes[m]+"» данными из файла?")))return;
-  cursors[mode]=index;mode=m;series[m]=list;dirty[m]=false;
+  if(!commit())return;
+  if((dirty[m]||series[m].some(r=>r.code||r.score))&&!confirm("Заменить текущую серию «"+modes[m]+"» данными из файла?")){
+   show("Загрузка отменена. Текущие отметки сохранены на странице.");return;
+  }
+  cursors[mode]=index;mode=m;series[m]=list;dirty[m]=false;pending[m]=false;
   index=Math.max(0,firstBlank(list,-1));show("Таблица загружена.");
  }catch{by("answer").textContent="Не удалось прочитать таблицу. Выберите TSV, сохранённый этим листом."}
 };

@@ -58,8 +58,18 @@ def check(folder, screenshot):
             download.value.save_as(result)
             text = result.read_text(encoding="utf-8-sig")
             assert len(text.splitlines()) == 55 and "0,83\tWAKE_FOUND\t1" in text
+            assert page.is_visible("#saved") and "•" in page.inner_text("#quiet")
+            page.click("#saved")
+            assert "•" not in page.inner_text("#quiet")
             page.click("#noise")
             assert page.locator("#bar").get_attribute("value") == "1"
+            page.once("dialog", lambda prompt: prompt.dismiss())
+            page.set_input_files("#file", result)
+            page.wait_for_function(
+                "document.getElementById('answer').textContent.includes('отменена')"
+            )
+            assert page.locator("#bar").get_attribute("value") == "1"
+            page.once("dialog", lambda prompt: prompt.accept())
             page.set_input_files("#file", result)
             page.wait_for_function(
                 "document.getElementById('answer').textContent.includes('загружена')"
