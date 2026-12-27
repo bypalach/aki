@@ -12,9 +12,10 @@ BANDS = 24
 STEPS = 16
 HISTORY = 80  # bounded even during continuous music
 _PRE = 5
+_MIN_SCORE = 0.59
 _CONFLICT = re.compile(
     r"^(?:(?:эй|слушай)\W+)?(?:маки|раки|таки|баки|знаки|собаки|хаки|какие|"
-    r"подарки|активация|окей|паки|лаки|акина|каки|наки|акира)\b",
+    r"подарки|активация|окей|ок|ok(?:ay)?|baki|паки|лаки|акина|каки|наки|акира)\b",
     re.IGNORECASE,
 )
 
@@ -195,7 +196,7 @@ class Detector:
         scores = np.sort(initial, axis=1)[:, -2]
         self.min_vowel = float(np.clip(np.quantile(scores, 0.25) - 0.08, 0.58, 0.90))
         sensitivity = _setting(db, "wake_sensitivity", 50, 0, 100)
-        self.threshold = max(0.59, threshold + (50 - sensitivity) * 0.0016)
+        self.threshold = max(_MIN_SCORE, threshold + (50 - sensitivity) * 0.0016)
         self.cooldown = _setting(db, "wake_cooldown_ms", 1200, 300, 5000) * 16
         self.min_length = max(8, int(min(lengths) * 0.68))
         self.max_length = min(HISTORY - _PRE - 2, int(max(lengths) * 1.35))
@@ -262,6 +263,58 @@ class Detector:
             if matching.sum() < 2:
                 continue
             vector = _shape(self.features[start + _WARPS[length]])
-            scores = np.einsum("ijk,ljk->li", self.templates[matching], vector)
-            best = max(best, float(np.partition(scores, -2)[:, -2].max()))
+            templates = self.templates[matching]
+            scores = np.einsum("ijk,ljk->li", templates, vector)
+            votes = np.partition(scores, -2)[:, -2]
+            index = int(votes.argmax())
+            score = float(votes[index])
+            if score <= best:
+                continue
+            # Keep calibration independent of the current sensitivity. Never
+            # spend the extra work on scores below the selectable minimum.
+            if score >= _MIN_SCORE:
+                pair = np.argsort(scores[index], kind="stable")[-2:]
+                reference = templates[pair].mean(axis=0)
+                if not self._consistent(start, end, vector[index], reference):
+                    continue
+            best = score
         return min(1.0, best)
+
+    def _consistent(self, start, end, shape, reference):
+        """Reject a competing onset/closure, never promote a weak match."""
+        energy = self.rms[start:end]
+        peak = energy.max()
+        mid = len(energy) // 2
+        # Two brief transients with a long closure can resemble the rhythm
+        # of the name. Normalize by the weaker syllable for quiet endings.
+        level = 0.40 * min(energy[:mid].max(), energy[mid:].max())
+        if np.count_nonzero(energy >= level) < 0.30 * len(energy):
+            return False
+
+        # A separate consonant burst followed by a trough just before /a/
+        # can be below the normal onset gate. Ignore stationary noise.
+        before = self.rms[start - _PRE : start]
+        if before[:-1].min() < 0.025 * peak and before[1:-1].max() > max(
+            0.05 * peak, 2 * before[-2:].min()
+        ):
+            return False
+
+        def similarity(i):
+            a, b = shape[i], reference[i]
+            return float(a @ b) / max(1e-8, np.linalg.norm(a) * np.linalg.norm(b))
+
+        # Compare the attack with the same pair that supported the word.
+        # A soft onset may itself differ from the enrolled sustained vowel.
+        if energy[1] < 0.45 * peak and similarity(1) < 0.65:
+            return False
+        first = _onset(self.features[start : start + 1])
+        if np.count_nonzero(self.vowels @ first >= self.min_vowel) >= 2:
+            return True
+        # Look for low-band pre-voicing (e.g. /b/), subtracting the local
+        # floor. Require more than a poor single-frame match to veto a hit.
+        low = self.features[start - _PRE : start + 4, :3]
+        floor = low[: _PRE - 1].mean(axis=0)
+        level = np.linalg.norm(np.maximum(0, low - floor), axis=1)
+        if level[_PRE - 2 : _PRE].max() > 0.15 * max(1e-5, level[_PRE:].max()):
+            return False
+        return energy[1] >= 0.45 * peak or similarity(0) >= 0.60

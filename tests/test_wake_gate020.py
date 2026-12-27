@@ -113,3 +113,48 @@ def test_collect_keeps_only_first_followup_within_budget(monkeypatch):
     assert labels == {"Баки": 1} and summary["tagged"] == 1
     assert captured == [gate.PREFIX, gate.SIZE, gate.SIZE, final]
     assert trials[0].segment.hit and not trials[0].following.hit
+
+
+def test_separated_wake_with_extra_consonant_only_offers_after_acoustic_match(router):
+    # Whisper Small on the same aidar segment as GigaAM's «аке который час».
+    def decode(*_):
+        return {"backend": "small", "text": "акли, который час", "signal_ok": True}
+
+    router.decode = decode
+    assert router.process("small", sample(False)) == "discard"
+    assert router.process("small", sample()) == "proposal"
+    assert router.offer_command.call_args.args[0].command == "который час"
+    assert router.offer_command.call_args.kwargs["acoustic"]
+    router.submit.assert_not_called()
+    router.db.set("verify", True)
+    assert router.process("small", sample()) == "discard"
+    router.offer_command.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "акли, не открывай дискорд",
+        "акли, открой дискорд и закрой окно",
+        "акли, выключи компьютер",
+        "акли который час",
+        "акции, который час",
+        "таки, который час",
+        "окей, который час",
+        "активация, который час",
+        "акли, найди какой сегодня день",
+    ],
+)
+def test_acoustic_recovery_never_drops_negations_or_adds_a_wake(router, text):
+    router.db.set("okay", False)
+    router.decode = Mock(return_value=utterance(text))
+    assert router.process("small", sample()) in ("discard", "clarify")
+    router.submit.assert_not_called()
+    router.offer_command.assert_not_called()
+
+
+@pytest.mark.parametrize("text", ["OK", "Ок", "Okay", "Baki", "Эй, Baki"])
+def test_alternate_spellings_of_competing_stt_output_do_not_invite(router, text):
+    router.db.set("okay", False)
+    router.decode = Mock(return_value=utterance(text))
+    assert router.process("giga", sample(isolated=True)) == "discard"

@@ -69,3 +69,69 @@ def test_import_export_and_reset(editor, monkeypatch, tmp_path):
     ui.import_file()
     assert "JSON" in ui.status.text()
     assert ui.rules.count() == 1
+
+
+def test_terms_apply_only_to_explicit_draft_selection(editor, qtbot, monkeypatch):
+    from aki.transcript_ui import Draft
+
+    ui = editor
+    ui.scope.setCurrentIndex(1)
+    ui.heard.setText("сережа")
+    ui.intended.setText("Серёжа")
+    ui.apply.click()
+    assert ui.rules.count() == 1
+    assert not corrections.resolve(ui.db, "сережа")
+    ui.new()
+    ui.heard.setText("ю эс би")
+    ui.intended.setText("USB")
+    ui.apply.click()
+    assert ui.rules.count() == 2
+    parent = ui.parentWidget()
+    parent.resize(940, 740)
+    draft = Draft(parent, "Привет, сережа. сережа, проверь ю эс би.", "Vosk")
+    qtbot.addWidget(draft)
+    draft.show()
+    text = draft.editor.toPlainText()
+    draft.correct.click()
+    assert draft.editor.toPlainText() == text
+    assert draft.editor.find("сережа")
+    draft.correct.click()
+    assert draft.editor.toPlainText() == "Привет, Серёжа. сережа, проверь ю эс би."
+    assert draft.editor.find("ю эс би")
+    draft.correct.click()
+    assert draft.editor.toPlainText().endswith("проверь USB.")
+    draft.editor.undo()
+    assert draft.editor.toPlainText().endswith("проверь ю эс би.")
+    ui.scope.setCurrentIndex(0)
+    assert not ui.rules.count()
+    assert not corrections.history(ui.db)
+    draft.reject()
+
+
+def test_draft_export_is_separate_and_conflicts_are_atomic(editor):
+    db = editor.db
+    book = corrections.drafts
+    book.save(db, "ай ти", "IT")
+    book.save(db, "виктор", "Виктор")
+    exported = book.export_json(db)
+    with pytest.raises(ValueError):
+        corrections.import_json(db, exported)
+    with pytest.raises(ValueError):
+        book.import_json(db, corrections.export_json(db))
+    with pytest.raises(ValueError):
+        book.save(db, "ай ти", "ИТ")
+    assert book.export_json(db) == exported
+    book.save(db, "ай ти", "ИТ", replace=True)
+    assert book.history(db)["ай ти"] == ["IT", "ИТ"]
+    book.reset(db)
+    book.import_json(db, exported)
+    assert book.resolve(db, "Ай ти") == "IT"
+    for bad in (
+        "пароль",
+        "Открой блокнот",
+        "кто-то@example.org",
+        "Строка\nТекст",
+        "Имя\u202e",
+    ):
+        with pytest.raises(ValueError):
+            book.save(db, "пример", bad)

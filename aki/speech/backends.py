@@ -169,10 +169,40 @@ class VoskBackend(SpeechToTextBackend):
         return self.rec.decode(audio, check_name=False, identify=False).get("text", "")
 
 
+class _PooledDictation(Dictation):
+    """Share the pool lock even for raw audio and native-rate WAV windows."""
+
+    def __init__(self, pool):
+        super().__init__(pool.root)
+        self.pool = pool
+        self.lock = pool.lock
+
+    def text(self, samples, rate=16000, cancel=None):
+        with self.lock:
+            check_cancelled(cancel)
+            backend = self.pool._activate("giga")
+            try:
+                return super().text(samples, rate, cancel)
+            except MemoryError:
+                self.unload()
+                raise
+            finally:
+                # Dictation loads lazily, including for direct WAV calls.
+                backend.loaded = self.model is not None
+
+    def unload(self):
+        with self.lock:
+            super().unload()
+            self.pool.backends["giga"].loaded = False
+            if self.pool.active == "giga":
+                self.pool.active = None
+
+
 class GigaAMBackend(SpeechToTextBackend):
     def __init__(self, rec):
         super().__init__()
         self.rec = rec
+        self.lock = rec.lock
 
     def _load(self):
         with self.rec.lock:
@@ -287,13 +317,13 @@ class Pool:
 
     def __init__(self, root, vosk_recognizer, db):
         self.root = Path(root)
-        self.giga = Dictation(root)
+        self.lock = RLock()
+        self.giga = _PooledDictation(self)
         self.backends = {
             "vosk": VoskBackend(vosk_recognizer),
             "giga": GigaAMBackend(self.giga),
             **{key: WhisperBackend(self.root, key, db) for key in whisper_pack.FILES},
         }
-        self.lock = RLock()
         self.ticket = Event()
         self.active = None
         self.limited = False
@@ -314,16 +344,21 @@ class Pool:
             k for k in whisper_pack.FILES if whisper_pack.valid(self.root, k)
         ]
 
+    def _activate(self, key):
+        """Switch under self.lock, before any decoder can load its model."""
+        backend = self.backends[key]
+        if self.active and self.active != key and self.backends[self.active].loaded:
+            self.backends[self.active].unload()
+        self.active = key
+        if isinstance(backend, WhisperBackend):
+            backend.configure(self.limited)
+        return backend
+
     def _call(self, key, method, *args):
         ticket = self.ticket
         with self.lock:
             check_cancelled(ticket)
-            backend = self.backends[key]
-            if self.active and self.active != key and self.backends[self.active].loaded:
-                self.backends[self.active].unload()
-            self.active = key
-            if isinstance(backend, WhisperBackend):
-                backend.configure(self.limited)
+            backend = self._activate(key)
             check_cancelled(ticket)
             result = getattr(backend, method)(*args)
             check_cancelled(ticket)
@@ -334,6 +369,19 @@ class Pool:
 
     def transcribe(self, key, x) -> str:
         return self._call(key, "transcribe", x)
+
+    def dictate(self, samples, *, cancel, blocking=True):
+        """Verbatim microphone audio. Optional command review must never queue."""
+        ticket = self.ticket
+        if not self.lock.acquire(blocking=blocking):
+            return None
+        try:
+            check_cancelled(ticket)
+            text = self.giga.text(samples, cancel=cancel)
+            check_cancelled(ticket)
+            return text
+        finally:
+            self.lock.release()
 
     def warmup(self, key):
         return self._call(key, "warmup")

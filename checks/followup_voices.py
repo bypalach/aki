@@ -8,54 +8,180 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from unittest.mock import Mock, patch
 
 import numpy as np
 
 from aki.profile import references, sample_vectors
+from aki.speech.endpoint import Endpoint
 from aki.storage import Store
-from checks.pcm_input import callback_driver
 from aki.voice import resample, vad
-from checks.voice_timing import segment
+from checks.pcm_input import callback_driver
+from checks.voice_timing import BLOCK, RATE, endpoint, segment
 from checks.wake_pipeline import ENROLLMENT, VOICES
 
 
-def blocks(samples, drained):
-    for start in range(0, len(samples) - 511, 512):
-        yield samples[start : start + 512, None], False
-    drained.set()
+class Progress:
+    """Count actual VAD segments on the pump, then await their decisions in Qt."""
+
+    terminal = (
+        "WAIT",
+        "NO_NAME",
+        "ASR_EMPTY",
+        "ASR_TIMEOUT",
+        "MISMATCH",
+        "SHORT",
+        "UNCLEAR",
+        "CLARIFY",
+        "DUPLICATE",
+        "SUBMIT",
+        "ACOUSTIC",
+    )
+    errors = (
+        "ASR_FAIL",
+        "INPUT_GAP",
+        "PACK",
+        "PROFILE",
+        "MISSING",
+        "UNAVAILABLE",
+        "CHANGED",
+        "DENIED",
+        "STT_FALLBACK",
+    )
+
+    def __init__(self, total):
+        self.total = total
+        self.started = None
+        self.processed = Event()
+        self.ends = []
+        self.starts = []
+        self.decisions = []
+        self.failure = None
+
+    def frame(self, detector):
+        # The callback may be far ahead of the pump. Count a segment as soon
+        # as it is published, before SegmentPump pops it for the STT queue.
+        if self.processed.is_set():
+            return
+        if not detector.empty():
+            self.ends.append(detector.front.end)
+        if (
+            detector.ring.offset >= self.total
+            and not detector.active
+            and detector.pending is None
+        ):
+            self.processed.set()
+
+    def step(self, code):
+        if code in self.errors:
+            self.failure = code
+        elif code == "ASR":
+            self.starts.append(monotonic())
+        elif code in self.terminal:
+            self.decisions.append((code, monotonic()))
+
+    def done(self):
+        if self.failure:
+            raise RuntimeError(f"Invalid synthetic input trial: {self.failure}")
+        if not self.processed.is_set():
+            return False
+        if max(len(self.starts), len(self.decisions)) > len(self.ends):
+            raise RuntimeError("More ASR events or decisions than VAD segments")
+        return len(self.starts) == len(self.ends) == len(self.decisions)
+
+    def timings(self, prefix_end, speech_end, question_start):
+        def latency(t, sample):
+            return round(1000 * (t - self.started - sample / RATE))
+
+        wait = next(
+            (
+                t
+                for end, (code, t) in zip(self.ends, self.decisions, strict=True)
+                if code == "WAIT" and end <= question_start
+            ),
+            None,
+        )
+        answered = (
+            self.ends
+            and self.ends[-1] > question_start
+            and self.decisions[-1][0] != "WAIT"
+        )
+        return {
+            "wait_ms": latency(wait, prefix_end)
+            if wait is not None and prefix_end
+            else None,
+            "decision_ms": latency(self.decisions[-1][1], speech_end)
+            if answered
+            else None,
+            "asr_to_decision_ms": [
+                round(1000 * (t - start))
+                for start, (_, t) in zip(self.starts, self.decisions, strict=True)
+            ],
+        }
+
+
+def blocks(samples, progress):
+    # The driver delivers a complete first packet immediately. Its final
+    # sample, not the first one, belongs to this instant on the source clock.
+    progress.started = monotonic() - BLOCK / RATE
+    for start in range(0, len(samples), BLOCK):
+        chunk = samples[start : start + BLOCK]
+        if len(chunk) < BLOCK:
+            chunk = np.pad(chunk, (0, BLOCK - len(chunk)))
+        yield chunk[:, None], False
     # Remain connected until the UI switches the input off.
     while True:
-        yield np.zeros((512, 1), dtype="f"), False
+        yield np.zeros((BLOCK, 1), dtype="f"), False
 
 
-def trial(app, window, stream, data):
-    from PySide6.QtTest import QTest
-
-    drained = Event()
-    stream.read.side_effect = blocks(data, drained)
+def trial(app, window, stream, question, *, intro=None):
+    question_start = len(intro) if intro is not None else 0
+    data = np.concatenate([intro, question]) if question_start else question
+    prefix_end = endpoint(intro) if question_start else None
+    speech_end = question_start + endpoint(question)
+    progress = Progress(len(data))
+    stream.read.side_effect = blocks(data, progress)
     window.recent_voice = ("", 0)
     window.db.remove("diagnostic")
-    window.submit.reset_mock()
-    window.background_button.click()
-    deadline = monotonic() + 30
-    try:
-        while not drained.is_set():
-            if monotonic() >= deadline:
-                raise TimeoutError("Synthetic input was not consumed")
-            QTest.qWait(10)
-        # Reading the last silent block happens after both synchronous Vosk
-        # decisions. Drain queued voice_step and submit events before muting.
-        app.processEvents()
-        app.processEvents()
-    finally:
-        window.hard_mute()
-        thread = window.voice.capture
-        if thread:
-            thread.join(5)
-            assert not thread.is_alive()
-        app.processEvents()
+    window.submit = Mock(side_effect=lambda *_: progress.step("SUBMIT"))
+    accept = Endpoint.accept_waveform
+    voice_step = window.voice_step
+
+    def observe(detector, x):
+        accept(detector, x)
+        progress.frame(detector)
+
+    def record(code):
+        progress.step(code)
+        voice_step(code)
+
+    with (
+        patch.object(Endpoint, "accept_waveform", observe),
+        patch.object(window, "voice_step", record),
+    ):
+        try:
+            window.background_button.click()
+            deadline = monotonic() + len(data) / RATE + 30
+            while True:
+                app.processEvents()
+                if progress.done():
+                    break
+                if monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"VAD drained={progress.processed.is_set()}, "
+                        f"segments={len(progress.ends)}, ASR={len(progress.starts)}, "
+                        f"decisions={[code for code, _ in progress.decisions]}"
+                    )
+                sleep(0.005)
+        finally:
+            window.hard_mute()
+            thread = window.voice.capture
+            if thread:
+                thread.join(5)
+                assert not thread.is_alive()
+            app.processEvents()
+    timings = progress.timings(prefix_end, speech_end, question_start)
     codes = [row[1] for row in reversed(window.db.rows("diagnostic"))]
     assert "CONTINUOUS" in codes and "INPUT_END" in codes and "ASR_FAIL" not in codes
     assert window.submit.call_count <= 1
@@ -64,8 +190,8 @@ def trial(app, window, stream, data):
         gate = "VERIFIED" if window.db.get("verify", True) else "ANY"
         assert source == "voice" and gate in codes
         skill, _ = window.engine.match(command)
-        return codes, skill.name if skill else "unknown"
-    return codes, None
+        return codes, skill.name if skill else "unknown", timings
+    return codes, None, timings
 
 
 def check(models, speakers, *, any_voice=False, long_question=False):
@@ -78,13 +204,15 @@ def check(models, speakers, *, any_voice=False, long_question=False):
     with TemporaryDirectory() as tmp, closing(Store(tmp)) as db:
         db.set("speak", False)
         db.set("verify", True)
+        db.set("command_giga", False)
+        db.set("okay", False)
         window = Window(db, boot=False)
         window.show()
         window.submit = Mock()
         window.engine.ai.load = Mock(side_effect=AssertionError("Unexpected Qwen"))
         voice = window.voice
         voice.root = voice.rec.root = voice.pool.root = models
-        db.set("stt_primary","vosk")
+        db.set("stt_primary", "vosk")
         voice.builtin = models / "v4_ru.pt"
         detector = vad(models)
 
@@ -128,13 +256,13 @@ def check(models, speakers, *, any_voice=False, long_question=False):
                         ("okay", "Окей"),
                         ("room", ""),
                     ]:
-                        data = (
-                            np.concatenate([say(prefix), question])
-                            if prefix
-                            else question
+                        intro = say(prefix) if prefix else None
+                        codes, route, timings = trial(
+                            app, window, stream, question, intro=intro
                         )
-                        codes, route = trial(app, window, stream, data)
-                        print(speaker, key, route or "-", *codes, flush=True)
+                        totals["no_question_decision"] += timings["decision_ms"] is None
+                        totals["timeouts"] += codes.count("ASR_TIMEOUT")
+                        print(speaker, key, route or "-", *codes, timings, flush=True)
                         if key == "wake":
                             totals["wait"] += "WAIT" in codes
                             totals["verified"] += "VERIFIED" in codes

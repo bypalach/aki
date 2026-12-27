@@ -472,9 +472,11 @@ class Voice:
         self.dialog_until = 0
         self.profile = Profile(db)
         self.cancel = threading.Event()
+        self.input_lost = threading.Event()
         self.capture = None
         self.playing = threading.Event()
         self.speech_lock = threading.Lock()
+        self._grants = threading.Lock()
         self.epoch = 0
         self.synth = None
         self.builtin = package_path(CAT["Silero TTS"].file)
@@ -482,21 +484,53 @@ class Voice:
         self.reference = PlaybackReference()
         self.dialog_start = 0
         self.last_speech = 0
-        self.manual_until = 0
+        self.manual_start = self.manual_until = 0
 
-    def stop(self):
-        self.manual_until = 0
-        self.epoch += 1
-        self.dialog_until = 0
+    def stop(self, *, manual=False):
+        # The command engine's silence action relies on a falsey return.
+        self.begin_turn(manual=manual)
+
+    def begin_turn(self, *, manual=False):
+        """Cancel the previous turn and snapshot its successor under one lock."""
+        with self._grants:
+            self.epoch += 1
+            ticket = self.epoch, self.input_lost
+            self.manual_start = time.monotonic() if manual else 0
+            self.manual_until = self.manual_start + 12 if manual else 0
+            self.dialog_until = 0
         self.pool.cancel()
         self.reference.clear()
+        return ticket
 
     def mute(self):
-        self.manual_until = 0
-        self.cancel.set()
-        self.dialog_until = 0
+        with self._grants:
+            self.cancel.set()
+            self.manual_until = self.dialog_until = 0
         self.pool.cancel()
         self.reference.clear()
+
+    def input_missing(self):
+        """Revoke this stream immediately, keeping playback and reconnect alive."""
+        with self._grants:
+            self.input_lost.set()
+            self.manual_until = self.dialog_until = 0
+
+    def _take_grant(self, epoch, began, captured_at):
+        """Bind one shortcut or dialogue invitation to one complete segment."""
+        with self._grants:
+            if epoch != self.epoch or self.cancel.is_set() or self.input_lost.is_set():
+                return None
+            # A delayed driver callback can carry the new epoch even though
+            # its ADC timestamp predates the shortcut. Keep the grant intact.
+            if self.manual_until and began < self.manual_start:
+                return None
+            manual, self.manual_until = self.manual_until, 0
+            if captured_at < manual:
+                return "once"
+            if self.dialog_start <= began < self.dialog_until:
+                self.dialog_until = 0
+                return "dialog"
+            return "continuous"
 
     def start(self, mode="once"):
         if self.capture and self.capture.is_alive():
@@ -518,10 +552,13 @@ class Voice:
         return "Диктор"
 
     def primary(self, mode):
+        from .models import GIGA
         from .speech.recognition import select
 
-        if mode == "draft" or self.speaker_model(mode) == "Диктор Vosk":
+        if self.speaker_model(mode) == "Диктор Vosk":
             return "vosk"
+        if mode == "draft":
+            return "giga" if self.db.get("transcriber") == GIGA else "vosk"
         return select(self.db, self.pool.available(), self.game)
 
     def recognize(self, x, mode="once", *, speaker_audio=None):
@@ -543,6 +580,15 @@ class Voice:
             with decoding_priority(limited):
                 if engine == "vosk":
                     result = self.pool.command(self.vosk_read, x, mode, speaker_audio)
+                elif mode == "draft":
+                    # Only collect evidence here. After owner verification the
+                    # draft worker decodes this same audio once, verbatim.
+                    result = {"backend": engine}
+                    if self.db.get("verify", True):
+                        with self.rec.guard:
+                            self.rec.identify(
+                                x, result, enrollment=False, frames=voiced_frames(x)
+                            )
                 else:
                     result = alternative(self, engine, x, mode, speaker_audio)
             check_cancelled(ticket)
@@ -646,6 +692,12 @@ class Voice:
 
     @audio_session()
     def listen(self, mode, *, buffered=False):
+        # A broken input revokes this stream's pending requests, without
+        # cancelling TTS or the outer capture loop's reconnect ticket.
+        with self._grants:
+            self.input_lost = input_lost = threading.Event()
+        # Windows can signal removal before PortAudio returns an error.
+        input_issue = Issue.MISSING
         try:
             import sounddevice as sd
 
@@ -718,17 +770,26 @@ class Voice:
                 if streaming and isinstance(detector.ring, Ring):
                     from .speech.pipeline import SegmentPump
 
-                    pump = stack.enter_context(
-                        SegmentPump(
-                            capture,
-                            detector,
-                            filters,
-                            observe,
-                            lambda: read_input(stream, block),
-                            mode,
-                        )
+                    def read_frame():
+                        nonlocal input_issue
+                        try:
+                            return read_input(stream, block)
+                        except InputError as exc:
+                            # The decoder can still be busy while the pump
+                            # queues the driver error for the capture loop.
+                            if not stopping.is_set():
+                                input_issue = exc.issue
+                                input_lost.set()
+                            raise
+
+                    pump = SegmentPump(
+                        capture, detector, filters, observe, read_frame, mode
                     )
+                    stopping = pump.stop
+                    stack.enter_context(pump)
                 while not self.cancel.is_set():
+                    if input_lost.is_set():
+                        raise InputError(input_issue)
                     now = time.monotonic()
                     # A hotkey starts a new request. Discard any earlier VAD
                     # state and audio queued by the driver during decoding.
@@ -757,7 +818,8 @@ class Voice:
                         )
                     if pump:
                         packet = pump.next()
-                        if packet is None:
+                        # A loss during next() invalidates even a complete packet.
+                        if packet is None or input_lost.is_set():
                             continue
                         if segment_epoch != self.epoch:
                             if mode == "once":
@@ -771,7 +833,9 @@ class Voice:
                         speaking, overflow = packet.speaking, packet.gap
                     else:
                         x, overflow = read_input(stream, block)
-                        if command_input and segment_epoch != self.epoch:
+                        if input_lost.is_set() or (
+                            command_input and segment_epoch != self.epoch
+                        ):
                             continue
                         speaking = (
                             capture.speaking if capture else self.playback_active()
@@ -782,7 +846,9 @@ class Voice:
                             filters.reset()
                         overlap = speaking
                         if overflow:
-                            self.dialog_until = self.manual_until = 0
+                            with self._grants:
+                                if segment_epoch == self.epoch:
+                                    self.dialog_until = self.manual_until = 0
                         if follow_until:
                             self.notify("voice_step", "EXPIRED")
                         if (
@@ -830,16 +896,6 @@ class Voice:
                         if follow_until and time.monotonic() >= follow_until:
                             # The loop head expires the wake and resets VAD.
                             continue
-                        if not speaking and mode in (
-                            "once",
-                            "continuous",
-                            "probe",
-                            "wake_test",
-                        ):
-                            self.notify("voice_step", "ASR")
-                        # Capture which manual grant applied to this segment.
-                        # A shortcut pressed during ASR belongs to the next one.
-                        deadline = self.manual_until
                         started = time.monotonic()
                         began = packet.began if pump else started
                         captured_at = (
@@ -849,11 +905,23 @@ class Voice:
                             if capture
                             else started
                         )
-                        dialog = (
-                            self.dialog_until
-                            if self.dialog_start <= began < self.dialog_until
-                            else 0
-                        )
+                        # Claim before ASR. A failed or interrupted segment
+                        # consumes its invitation, never the next shortcut.
+                        source = mode
+                        if follow_until:
+                            source = "followup"
+                            follow_until = 0
+                        elif mode == "continuous" and not speaking:
+                            source = self._take_grant(segment_epoch, began, captured_at)
+                            if source is None:
+                                continue
+                        if not speaking and mode in (
+                            "once",
+                            "continuous",
+                            "probe",
+                            "wake_test",
+                        ):
+                            self.notify("voice_step", "ASR")
                         try:
                             if live:
                                 result = self.recognize(
@@ -868,8 +936,15 @@ class Voice:
                         except Exception:
                             if mode != "continuous":
                                 raise
+                            if segment_epoch != self.epoch or self.cancel.is_set():
+                                continue
                             self.notify("voice_step", "ASR_FAIL")
-                            follow_until = self.manual_until = 0
+                            continue
+                        if self.cancel.is_set():
+                            break
+                        if command_input and (
+                            segment_epoch != self.epoch or input_lost.is_set()
+                        ):
                             continue
                         if live and segment.confirm_only:
                             result["confirm_only"] = True
@@ -884,18 +959,15 @@ class Voice:
                         # Qt delivery and the optional second recognition pass.
                         expires = captured_at + REQUEST_SECONDS
                         if command_input:
-                            if follow_until:
+                            if source == "followup":
                                 expires = min(expires, until)
                             result["request_deadline"] = expires
+                            result["request_epoch"] = segment_epoch
+                            result["input_lost"] = input_lost
                         if (capture or command_input) and time.monotonic() >= expires:
                             self.notify("voice_step", "ASR_TIMEOUT")
-                            follow_until = self.manual_until = 0
                             if mode != "continuous":
                                 break
-                            continue
-                        if self.cancel.is_set():
-                            break
-                        if command_input and segment_epoch != self.epoch:
                             continue
                         # Playback can start after VAD, while recognition runs.
                         # Data-only captures must keep their original destination.
@@ -922,25 +994,6 @@ class Voice:
                             ):
                                 self.heard("interrupt", audio, result)
                         elif not self.cancel.is_set():
-                            once = mode == "continuous" and time.monotonic() < deadline
-                            if self.manual_until == deadline:
-                                self.manual_until = 0
-                            # One segment consumes the wake even if verification fails.
-                            # Its samples are never merged with the shorter wake word.
-                            source = (
-                                "followup"
-                                if follow_until
-                                else ("once" if once else mode)
-                            )
-                            follow_until = 0
-                            if (
-                                source == "continuous"
-                                and dialog
-                                and dialog == self.dialog_until
-                                and time.monotonic() < dialog
-                            ):
-                                source = "dialog"
-                                self.dialog_until = 0
                             if source == "followup" and confirm_next:
                                 result["confirm_only"] = True
                             confirm_next = False
@@ -960,10 +1013,12 @@ class Voice:
                 self.notify("voice_step", e.code)
                 self.notify("error", str(e))
         except InputError as e:
+            input_lost.set()
             if not self.cancel.is_set():
+                with self._grants:
+                    self.dialog_until = self.manual_until = 0
                 self.notify("mic_issue", e.issue)
                 if e.issue in (Issue.MISSING, Issue.UNAVAILABLE):
-                    self.dialog_until = self.manual_until = 0
                     return True
         except Exception as e:
             if not self.cancel.is_set():
@@ -1050,8 +1105,7 @@ class Voice:
         ).numpy()
 
     def speak(self, text, *, conversation=0):
-        self.stop()
-        ticket = self.epoch
+        ticket, input_lost = self.begin_turn()
 
         @audio_session()
         def worker():
@@ -1141,22 +1195,27 @@ class Voice:
                     self.notify("error", f"Синтез • {e}")
                 finally:
                     self.last_speech = time.monotonic()
-                    if (
-                        ticket == self.epoch
-                        and conversation
-                        and not self.cancel.is_set()
-                    ):
-                        self.invite(conversation)
+                    if conversation:
+                        self.invite(conversation, epoch=ticket, input_lost=input_lost)
                     self.playing.clear()
                     self.notify("speech", "Ожидание")
 
         threading.Thread(target=worker, daemon=False).start()
 
-    def invite(self, seconds):
-        if type(seconds) is int and 3 <= seconds <= 30:
+    def invite(self, seconds, *, epoch=None, input_lost=None):
+        if type(seconds) is not int or not 3 <= seconds <= 30:
+            return
+        with self._grants:
+            if (
+                self.cancel.is_set()
+                or self.input_lost.is_set()
+                or (epoch is not None and epoch != self.epoch)
+                or (input_lost is not None and input_lost is not self.input_lost)
+            ):
+                return
             self.dialog_start = time.monotonic()
             self.dialog_until = self.dialog_start + seconds
-            self.notify("dialog_open", seconds)
+        self.notify("dialog_open", seconds)
 
     def windows(self, text, ticket):
         import pythoncom, win32com.client

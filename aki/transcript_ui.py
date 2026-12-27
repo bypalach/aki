@@ -72,11 +72,44 @@ class Draft(QDialog):
         self.to_entry.setToolTip(
             "Перенести выделенный фрагмент или весь текст без отправки"
         )
+        self.correct = button("По словарю", self.apply_selection, "chip")
+        self.correct.setToolTip(
+            "Заменить только выделенное имя или сокращение. Отмена — Ctrl+Z."
+        )
+        self.correct.setAutoDefault(False)
         self.discard = button("Закрыть", self.reject)
         for b in (self.to_entry, self.save_button, self.discard):
             b.setAutoDefault(False)
-        layout.addWidget(row(self.to_entry, self.save_button, None, self.discard))
+        layout.addWidget(
+            row(self.to_entry, self.save_button, self.correct, None, self.discard)
+        )
         self.editor.setFocus()
+
+    def apply_selection(self):
+        import sqlite3
+
+        from .speech.corrections import drafts
+
+        self.help.setToolTip("")
+        cursor = self.editor.textCursor()
+        selected = cursor.selectedText()
+        if not selected or len(selected) > 80 or selected != selected.strip(" ,.!?"):
+            self.help.setText("Выделите имя или сокращение без знаков препинания.")
+            return
+        try:
+            replacement = drafts.resolve(self.parentWidget().db, selected)
+        except (ValueError, sqlite3.Error):
+            self.help.setText("Не удалось прочитать словарь черновиков.")
+            return
+        if not replacement:
+            self.help.setText(
+                "Нет правила. Добавьте пару в «Голос» → «Словарь исправлений» → «Имена и сокращения в черновиках»."
+            )
+            return
+        cursor.insertText(replacement)
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
+        self.help.setText("Выделение заменено. Ctrl+Z вернёт исходный текст.")
 
     def transfer(self):
         self.help.setToolTip("")
@@ -129,7 +162,8 @@ class Transcripts:
         from .ui import button, label, row
 
         self.w = w
-        self.rec = w.voice.pool.giga
+        self.pool = w.voice.pool
+        self.rec = self.pool.giga
         self.cancel = None
         self.mic_ticket = None
         self.mic_button = button("Диктовать", self.mic, "chip", 6)
@@ -240,7 +274,7 @@ class Transcripts:
             if path:
                 rec = self.rec if model == GIGA else w.voice.rec
                 return rec.transcribe(path, cancel=token, progress=progress)
-            return self.rec.text(samples, cancel=token) if model == GIGA else basic
+            return self.pool.dictate(samples, cancel=token) if model == GIGA else basic
 
         def finish(text, error=None):
             self.cancel = None

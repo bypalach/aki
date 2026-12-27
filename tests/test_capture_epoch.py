@@ -1,13 +1,15 @@
 """Audio acquired before a keyboard request may never consume that request."""
 
-from contextlib import closing
 import sys
 import time
+from contextlib import closing
+from threading import Event
 from unittest.mock import MagicMock, Mock, call
 
 import numpy as np
 import pytest
 
+from aki.speech.capture import Capture
 from aki.storage import Store
 from aki.voice import Voice
 
@@ -43,9 +45,58 @@ OVERFLOW = (BLOCK[0], True)
 
 
 def shortcut(voice):
-    # Same order as Window.hotkey in continuous mode.
-    voice.stop()
-    voice.manual_until = time.monotonic() + 12
+    voice.stop(manual=True)
+
+
+def test_late_adc_block_cannot_consume_new_shortcut(tmp_path, monkeypatch):
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    monkeypatch.setattr("aki.speech.capture.monotonic", lambda: now)
+    with closing(Store(tmp_path)) as db:
+        voice = Voice(db, Mock(), Mock(), Mock())
+        audio = Capture(16000, lambda: voice.epoch, voice.cancel, voice.stats)
+        shortcut(voice)
+        now += 0.1
+
+        def receive(age):
+            clock = Mock(currentTime=10, inputBufferAdcTime=10 - age)
+            audio.callback(BLOCK[0], 512, clock, Mock(input_overflow=False))
+            _, gap = audio.read(512)
+            assert not gap and audio.generation == voice.epoch
+            return voice._take_grant(audio.generation, audio.frame_start, audio.stamp)
+
+        # Both callbacks run after Ctrl+Space. The first block was recorded
+        # before it, and must neither be routed nor use up the invitation.
+        assert receive(0.8) is None
+        assert receive(0.032) == "once"
+        assert receive(0.032) == "continuous"
+
+
+def test_stop_while_speech_finishes_cannot_reopen_dialog(tmp_path, monkeypatch):
+    entered, resume, done = Event(), Event(), Event()
+    with closing(Store(tmp_path)) as db:
+        db.set("speaker", "Windows")
+        voice = Voice(db, Mock(), Mock(), Mock())
+        monkeypatch.setattr(voice, "windows", Mock(return_value=True))
+        invite = voice.invite
+
+        def delayed_invite(*args, **kwargs):
+            entered.set()
+            assert resume.wait(3)
+            invite(*args, **kwargs)
+            done.set()
+
+        monkeypatch.setattr(voice, "invite", delayed_invite)
+        voice.speak("Проверка", conversation=30)
+        try:
+            assert entered.wait(3)
+            assert voice.stop() is None
+        finally:
+            resume.set()
+        assert done.wait(3)
+        assert voice.dialog_until == 0
+        now = time.monotonic()
+        assert voice._take_grant(voice.epoch, now, now) == "continuous"
 
 
 def test_hotkey_during_asr_drops_old_speech_and_driver_backlog(capture):
@@ -237,3 +288,129 @@ def test_followup_passes_original_budget_to_review(capture, monkeypatch):
     # First segment at t=102, invitation starts at t=105. Follow-up received
     # at t=107 and decoded by t=119, leaving only 4 seconds for a review.
     assert received == [("once", 120), ("followup", 123)]
+
+
+@pytest.mark.parametrize(
+    "grant,received,decode_seconds,expected",
+    [
+        ("dialog", 2, 2, "dialog"),
+        ("dialog", 3, 0, "continuous"),
+        ("manual", 11, 2, "once"),
+        ("manual", 12, 0, "continuous"),
+        ("dialog", 2, 18, "ASR_TIMEOUT"),
+        ("manual", 11, 18, "ASR_TIMEOUT"),
+    ],
+)
+def test_grant_applies_to_audio_not_decoder_end(
+    capture, monkeypatch, grant, received, decode_seconds, expected
+):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    if grant == "dialog":
+        voice.invite(3)
+    else:
+        voice.stop()
+        voice.manual_until = now + 12
+    now += received
+    stream.read.side_effect = [BLOCK, BLOCK, OSError("end")]
+
+    def decode(*_):
+        nonlocal now
+        if voice.recognize.call_count == 1:
+            now += decode_seconds
+            return {"text": "который час"}
+        return {"text": "открой блокнот"}
+
+    voice.recognize = Mock(side_effect=decode)
+    voice.listen("continuous")
+    if expected == "ASR_TIMEOUT":
+        assert call("voice_step", expected) in voice.notify.call_args_list
+        assert deliveries == [("continuous", "открой блокнот")]
+    else:
+        assert deliveries == [
+            (expected, "который час"),
+            ("continuous", "открой блокнот"),
+        ]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_stale_decode_cannot_clear_new_shortcut(capture, monkeypatch, fail):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    stream.read.side_effect = [BLOCK, BLOCK, OSError("end")]
+
+    def decode(*_):
+        nonlocal now
+        if now == 100:
+            now += 19
+            voice.stop()
+            voice.manual_until = now + 12
+            if fail:
+                raise RuntimeError("old decoder failed after a new grant")
+            return {"text": "фон"}
+        return {"text": "который час"}
+
+    voice.recognize = decode
+    voice.listen("continuous")
+    assert deliveries == [("once", "который час")]
+
+
+def test_shortcut_during_timeout_notification_survives(capture, monkeypatch):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    stream.read.side_effect = [BLOCK, BLOCK, OSError("end")]
+
+    def notify(key, value):
+        if value == "ASR_TIMEOUT":
+            voice.stop()
+            voice.manual_until = now + 12
+
+    def decode(*_):
+        nonlocal now
+        if now == 100:
+            now += 19
+            return {"text": "фон"}
+        return {"text": "который час"}
+
+    voice.notify.side_effect = notify
+    voice.recognize = decode
+    voice.listen("continuous")
+    assert deliveries == [("once", "который час")]
+
+
+@pytest.mark.parametrize("grant", ["followup", "manual", "dialog"])
+def test_interrupted_segment_consumes_only_its_grant(capture, grant):
+    voice, stream, _, deliveries = capture
+    if grant == "dialog":
+        voice.invite(30)
+    elif grant == "manual":
+        shortcut(voice)
+    actions = [{"text": "аки"}] if grant == "followup" else []
+    actions.extend([InterruptedError(), {"text": "который час"}])
+    stream.read.side_effect = [BLOCK] * len(actions) + [OSError("end")]
+    voice.recognize = Mock(side_effect=actions)
+    voice.listen("continuous")
+    assert deliveries[-1] == ("continuous", "который час")
+
+
+def test_dialog_timeout_does_not_admit_the_next_segment(capture, monkeypatch):
+    voice, stream, _, deliveries = capture
+    now = 100
+    monkeypatch.setattr("aki.voice.time", Mock(monotonic=lambda: now))
+    voice.invite(30)
+    stream.read.side_effect = [BLOCK, BLOCK, OSError("end")]
+
+    def decode(*_):
+        nonlocal now
+        if now == 100:
+            now += 19
+            return {"text": "фон"}
+        return {"text": "который час"}
+
+    voice.recognize = decode
+    voice.listen("continuous")
+    assert deliveries == [("continuous", "который час")]
+    assert call("voice_step", "ASR_TIMEOUT") in voice.notify.call_args_list

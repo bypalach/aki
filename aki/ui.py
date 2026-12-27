@@ -717,7 +717,7 @@ class Window(QMainWindow):
             return False
         if SECRET.search(text):
             return self.error("Не передавайте секреты помощнику.")
-        self.voice.stop()
+        voice_epoch, voice_input = self.voice.begin_turn()
         self.busy = True
         self.notice.hide()
         self.turn += 1
@@ -740,6 +740,8 @@ class Window(QMainWindow):
             if (
                 source == "voice"
                 and self.microphone == "continuous"
+                and voice_epoch == self.voice.epoch
+                and not voice_input.is_set()
                 and not self.engine.sleeping
                 and not self.engine.cancel.is_set()
             ):
@@ -771,7 +773,9 @@ class Window(QMainWindow):
                         "Для чтения вслух установите Silero TTS или выберите голос Windows."
                     )
             if conversation:
-                self.voice.invite(conversation)
+                self.voice.invite(
+                    conversation, epoch=voice_epoch, input_lost=voice_input
+                )
             self.refresh()
 
         def perform():
@@ -1176,20 +1180,24 @@ class Window(QMainWindow):
         box.setWindowTitle("Уточнение голосовой команды")
         box.setTextFormat(Qt.PlainText)
         box.setText(f"Имеется в виду «{proposal.command}»?")
+        seconds = 20
         box.setInformativeText(
             ("Проверьте обращение и команду. " if acoustic else "Вариант GigaAM v4. ")
-            + "Через 20 секунд предложение будет отменено."
+            + f"Через {seconds} секунд предложение будет отменено."
         )
         box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
         box.setDefaultButton(QMessageBox.No)
         box.button(QMessageBox.Yes).setText("Передать AKI")
         box.button(QMessageBox.No).setText("Отменить")
+        # A delayed event loop may handle the click before the timer event.
+        expires = time.monotonic() + seconds
 
         def finished(answer):
             self.voice_offer = None
             box.deleteLater()
             if (
                 answer == QMessageBox.Yes
+                and time.monotonic() < expires
                 and current()
                 and not self.busy
                 and not self.engine.sleeping
@@ -1197,16 +1205,19 @@ class Window(QMainWindow):
                 and still_matches(self.engine, proposal)
             ):
                 # Re-enter normal permission checks, including local confirmation.
-                self.submit(proposal.command, "voice")
+                if self.submit(proposal.command, "voice") is not False:
+                    self.recent_voice = (proposal.command, time.monotonic())
 
         box.finished.connect(finished)
         self.voice_step("ACOUSTIC" if acoustic else "GIGA_PROPOSAL")
-        QTimer.singleShot(20000, box, box.reject)
+        QTimer.singleShot(seconds * 1000, box, box.reject)
         box.open()
 
     def heard(self, mode, x, result):
         ticket = self.voice.cancel
-        epoch = self.voice.epoch
+        # Preserve the microphone worker's generation across the handoff.
+        epoch = result.get("request_epoch", self.voice.epoch)
+        input_lost = result.get("input_lost")
         addressed = personal = False
 
         def current():
@@ -1215,6 +1226,8 @@ class Window(QMainWindow):
                 and ticket is self.voice.cancel
                 and not ticket.is_set()
                 and epoch == self.voice.epoch
+                and not self.voice.input_lost.is_set()
+                and (input_lost is None or not input_lost.is_set())
                 and not self.db.get("hard_mute", False)
             )
 
@@ -1231,17 +1244,36 @@ class Window(QMainWindow):
                 return False
             return True
 
+        def wait_for_command(*, confirm=False):
+            # Resolving a wake can itself outlive the request budget.
+            if not deliverable():
+                return
+            if confirm:
+                result["confirm_next"] = True
+            self.bus.event.emit("voice_step", "WAIT")
+            return True
+
         def route(command, uncertain=False):
             def finish(proposal):
                 if not deliverable():
+                    return
+                # Deduplicate at dispatch. A queued result invalidated by a
+                # stop, timeout or reconnect must not shadow a fresh wake.
+                now = time.monotonic()
+                if (
+                    mode == "continuous"
+                    and self.recent_voice[0] == command
+                    and now - self.recent_voice[1] < 2
+                ):
+                    self.voice_step("DUPLICATE")
                     return
                 if proposal and not self.engine.sleeping:
                     self.offer_command(proposal, current)
                 elif uncertain:
                     self.voice_step("UNCLEAR")
                     self.error(diag.STEPS["UNCLEAR"])
-                else:
-                    self.submit(command, "voice")
+                elif self.submit(command, "voice") is not False:
+                    self.recent_voice = (command, now)
 
             if (
                 not addressed
@@ -1259,16 +1291,13 @@ class Window(QMainWindow):
                     self.bus.event.emit("voice_step", code)
 
             def read():
-                rec = self.transcripts.rec
                 if not current():
                     raise InterruptedError()
-                if not rec.lock.acquire(blocking=False):
+                text = self.voice.pool.dictate(x, cancel=ticket, blocking=False)
+                if text is None:
                     step("BUSY")
                     return ""
-                try:
-                    return rec.text(x, cancel=ticket)
-                finally:
-                    rec.lock.release()
+                return text
 
             def check():
                 try:
@@ -1294,7 +1323,7 @@ class Window(QMainWindow):
             if (
                 addressed
                 and not result.get("confirm_only")
-                and not ticket.is_set()
+                and current()
                 and log_command(self.db, result.get("text", ""), state)
             ):
                 self.bus.event.emit("voice_journal", None)
@@ -1325,7 +1354,7 @@ class Window(QMainWindow):
                 return
             if mode == "enroll":
                 return self.bus.event.emit("enroll", self.profile.enroll(x, result))
-            if ticket.is_set() or self.db.get("hard_mute", False):
+            if not deliverable():
                 return
             text = self.profile.wake_text(result)
             if result.get("only_wake") and not WAKE.fullmatch(text):
@@ -1337,9 +1366,7 @@ class Window(QMainWindow):
                     and not self.engine.sleeping
                     and not confusable(text)
                 ):
-                    self.bus.event.emit("voice_step", "WAIT")
-                    result["confirm_next"] = True
-                    return True
+                    return wait_for_command(confirm=True)
                 return
             if mode == "dialog":
                 if not self.db.get("verify", True) or self.engine.sleeping:
@@ -1356,9 +1383,7 @@ class Window(QMainWindow):
                 candidate = rescue(text)
                 if candidate is not None:
                     if not candidate:
-                        self.bus.event.emit("voice_step", "WAIT")
-                        result["confirm_next"] = True
-                        return True
+                        return wait_for_command(confirm=True)
                     result["confirm_only"] = True
                     text = candidate
                     result = dict(result, text=text)
@@ -1371,10 +1396,7 @@ class Window(QMainWindow):
             if WAKE.fullmatch(text) and mode in ("once", "continuous"):
                 if not self.profile.confident(result):
                     raise VoiceError("UNCLEAR", diag.STEPS["UNCLEAR"])
-                if result.get("confirm_only"):
-                    result["confirm_next"] = True
-                self.bus.event.emit("voice_step", "WAIT")
-                return True
+                return wait_for_command(confirm=result.get("confirm_only"))
             named = bool(WAKE.match(text))
             # Do not transcribe arbitrary room speech in free mode. A wake alone
             # is not a command. Log only after the owner gate (when enabled).
@@ -1393,6 +1415,8 @@ class Window(QMainWindow):
                 lambda v: self.bus.event.emit("match", v),
                 require_owner=mode == "followup" and self.db.get("verify", True),
             )
+            if not deliverable():
+                return
             if cmd:
                 if request.get("guest"):
 
@@ -1452,15 +1476,6 @@ class Window(QMainWindow):
                     personal = bool(resolve(self.db, self.engine._request(cmd)))
                     if not personal:
                         cmd = result.get("discord_command") or cmd
-                now = time.monotonic()
-                if (
-                    mode == "continuous"
-                    and self.recent_voice[0] == cmd
-                    and now - self.recent_voice[1] < 2
-                ):
-                    self.bus.event.emit("voice_step", "DUPLICATE")
-                    return
-                self.recent_voice = (cmd, now)
                 journal("manual" if mode == "once" else "command")
                 route(cmd)
             else:
@@ -1469,6 +1484,8 @@ class Window(QMainWindow):
                 )
         except VoiceError as e:
             if e.code == "UNCLEAR":
+                if addressed and not deliverable():
+                    return
                 if result.get("confirm_only"):
                     self.bus.event.emit("voice_step", "CLARIFY")
                     return
@@ -2433,8 +2450,7 @@ class Window(QMainWindow):
         ):
             return
         if self.microphone == "continuous":
-            self.voice.stop()
-            self.voice.manual_until = time.monotonic() + 12
+            self.voice.stop(manual=True)
             self.reply.setText("Слушаю одну команду без имени.")
         else:
             self.toggle_mic()
@@ -2579,7 +2595,9 @@ class Window(QMainWindow):
             elif not stamp[1] and self.microphone != "off":
                 # In continuous mode the worker remains cancellable during
                 # reconnect. It must close its stream before refreshing PortAudio.
-                if self.microphone != "continuous":
+                if self.microphone == "continuous":
+                    self.voice.input_missing()
+                else:
                     self.voice.mute()
                 self.event_received("mic_issue", Issue.MISSING)
         if (

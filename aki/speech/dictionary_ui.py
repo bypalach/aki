@@ -1,7 +1,7 @@
 """Local, explicitly confirmed voice corrections. This dialog never runs commands."""
 
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QComboBox,
@@ -29,14 +29,12 @@ class DictionaryDialog(QDialog):
         layout = column(self, padding=20)
         layout.setSpacing(9)
         layout.addWidget(label("Исправления голоса", "title"))
-        layout.addWidget(
-            label(
-                "Введите две фразы с одинаковым глаголом «открой» или «запусти». "
-                "Исправление действует только для этой команды. Перед запуском Аки попросит подтверждение.",
-                "muted",
-                True,
-            )
-        )
+        self.scope = QComboBox()
+        self.scope.addItems(["Команды запуска", "Имена и сокращения в черновиках"])
+        self.scope.setAccessibleName("Область исправления")
+        layout.addWidget(self.scope)
+        self.hint = label("", "muted", True)
+        layout.addWidget(self.hint)
         self.rules = QListWidget()
         self.rules.setAccessibleName("Сохранённые команды и исправления")
         self.rules.currentRowChanged.connect(self.select)
@@ -61,7 +59,7 @@ class DictionaryDialog(QDialog):
         self.status = label("", "muted", True)
         layout.addWidget(self.status)
         self.export = button("Экспорт", self.export_file)
-        self.clear = button("Сбросить всё", self.reset, "destructive")
+        self.clear = button("Сбросить раздел", self.reset, "destructive")
         close = button("Закрыть", self.reject)
         layout.addWidget(
             row(
@@ -70,14 +68,34 @@ class DictionaryDialog(QDialog):
         )
         for action in self.findChildren(QPushButton):
             action.setAutoDefault(False)
-        self.reload()
+        self.scope.currentIndexChanged.connect(self.change_scope)
+        self.change_scope(0)
         self.finished.connect(self.deleteLater)
+
+    def change_scope(self, index):
+        if index == 1:
+            self.book = corrections.drafts
+            self.heard.setPlaceholderText("ю эс би")
+            self.intended.setPlaceholderText("USB")
+            self.hint.setText(
+                "В черновике выделите имя или сокращение и нажмите «По словарю». "
+                "Исправится только выделение. При экспорте имена попадут в открытый JSON."
+            )
+        else:
+            self.book = corrections.commands
+            self.heard.setPlaceholderText("Открой дисконт")
+            self.intended.setPlaceholderText("Открой Discord")
+            self.hint.setText(
+                "Введите две фразы с одинаковым глаголом «открой» или «запусти». "
+                "Перед запуском Аки попросит подтверждение."
+            )
+        self.reload()
 
     def reload(self, message="", selected=None):
         self.rules.clear()
         self.history = {}
         try:
-            self.history = corrections.history(self.db)
+            self.history = self.book.history(self.db)
         except (ValueError, sqlite3.Error):
             message = (
                 "Не удалось открыть словарь. Проверьте доступ или сбросьте правила."
@@ -114,9 +132,7 @@ class DictionaryDialog(QDialog):
     def save(self):
         heard = self.key or self.heard.text()
         try:
-            corrections.save(
-                self.db, heard, self.intended.text(), replace=bool(self.key)
-            )
+            self.book.save(self.db, heard, self.intended.text(), replace=bool(self.key))
         except ValueError as exc:
             self.status.setText(str(exc))
         except sqlite3.Error:
@@ -140,16 +156,16 @@ class DictionaryDialog(QDialog):
         key = self.key
         if key and self.confirm(f"Удалить правило «{key}» и его историю?"):
             try:
-                corrections.remove(self.db, key)
+                self.book.remove(self.db, key)
             except (ValueError, sqlite3.Error):
                 self.status.setText("Не удалось удалить правило.")
             else:
                 self.reload("Правило удалено.")
 
     def reset(self):
-        if self.confirm("Удалить все исправления и их историю?"):
+        if self.confirm("Удалить все правила выбранного раздела и их историю?"):
             try:
-                corrections.reset(self.db)
+                self.book.reset(self.db)
             except sqlite3.Error:
                 self.status.setText("Не удалось очистить словарь.")
             else:
@@ -170,7 +186,7 @@ class DictionaryDialog(QDialog):
             if self.confirm(
                 "Добавить правила из файла? При конфликте текущий словарь сохранится без изменений."
             ):
-                corrections.import_json(self.db, text)
+                self.book.import_json(self.db, text)
                 self.reload("Правила импортированы.")
         except (UnicodeError, OSError, sqlite3.Error):
             self.status.setText(
@@ -183,13 +199,15 @@ class DictionaryDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Сохранить текущие пары без истории",
-            "AKI-исправления.json",
+            "AKI-черновики.json"
+            if self.book is corrections.drafts
+            else "AKI-исправления.json",
             "JSON (*.json)",
         )
         if not path:
             return
         try:
-            content = corrections.export_json(self.db)
+            content = self.book.export_json(self.db)
             with Path(path).open("x", encoding="utf-8") as out:
                 out.write(content)
         except FileExistsError:
@@ -197,4 +215,6 @@ class DictionaryDialog(QDialog):
         except (OSError, ValueError, sqlite3.Error):
             self.status.setText("Не удалось сохранить словарь.")
         else:
-            self.status.setText("Сохранены текущие пары команд без истории изменений.")
+            self.status.setText(
+                "Сохранены текущие пары выбранного раздела без истории изменений."
+            )
