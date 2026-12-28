@@ -1,11 +1,11 @@
-# AKI 0.2.0 · передача тестовой сборки Windows x64
+# AKI 0.2.0 · сборка Windows x64
 
 [Ветка разработки](https://github.com/bypalach/aki/tree/feature/aki-voice-020) · [Исходники сборки](https://github.com/bypalach/aki/commit/4907e650521742ecd74fb2c2069f2e3433c7d3b2) · [Сборка №49](https://github.com/bypalach/aki/actions/runs/52116667548) · [История изменений](https://github.com/bypalach/aki/compare/c9cf4e6...feature/aki-voice-020)
 
 ## Установка
 
-1. Скачайте [установщик и хеш](https://github.com/bypalach/aki/actions/runs/52116667548/artifacts/17979498851) или [полный архив с переносимой версией и исходниками сборки](https://github.com/bypalach/aki/actions/runs/52116667548/artifacts/17979339295). В GitHub может потребоваться вход. Срок хранения по данным Actions — до 03.01.2027 13:52 UTC. Это тестовая версия для личного использования, без подписи Authenticode. Публичного релиза 0.2.0 нет.
-2. Извлеките архив. В PowerShell проверьте `Get-FileHash .\AKI-Setup.exe -Algorithm SHA256`. Сравните с контрольной суммой ниже. При расхождении не запускайте файл. Не отключайте защиту Windows.
+1. [Скачать AKI-Setup.exe](https://github.com/bypalach/aki/releases/download/v0.2.0/AKI-Setup.exe) · [Релиз 0.2.0, переносимая версия и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.2.0). Для личного использования. Установщик без подписи Authenticode.
+2. В PowerShell проверьте `Get-FileHash .\AKI-Setup.exe -Algorithm SHA256`. Сравните с контрольной суммой ниже. При расхождении не запускайте файл. Не отключайте защиту Windows.
 3. Завершите приложение через трей. Отдельно сохраните старый установщик и резервные копии `%LOCALAPPDATA%\AKI` и внешнего каталога моделей. Запустите AKI-Setup.exe под прежней учётной записью Windows. Для чтения защищённых профилей нужен доступ к тому же DPAPI.
 4. Сверьте голосовые профили, пороги, настройки и список установленных моделей. В «Моделях ИИ» установите недостающие компоненты. Базовый набор включает Vosk Small RU, WeSpeaker и Silero VAD. По желанию сравните GigaAM v4 и Whisper Small. Полные веса STT отдельно от установщика. Для старого профиля Vosk сохраните прежнюю модель диктора.
 

@@ -1,8 +1,8 @@
-> Тестовая версия. Статус сборки и приёмки на Windows 11 указан в [журнале](PROGRESS.md).
+> [Скачать AKI-Setup.exe](https://github.com/bypalach/aki/releases/download/v0.2.0/AKI-Setup.exe) · [Релиз 0.2.0, переносимая версия и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.2.0)
 
 # AKI 0.2.0 • персональный помощник для Windows 11 x64
 
-**[Как настроить AKI за несколько шагов](docs/SETUP-RU.md)** · [Тестовые сборки ветки 0.2.0](https://github.com/bypalach/aki/actions/workflows/windows.yml?query=branch%3Afeature%2Faki-voice-020) · [Релиз 0.1.12 и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.1.12) · [Справочник команд](docs/ACTIONS-018.md) · [Чек-лист и передача разработки](docs/CONTINUE-020.md)
+**[Как настроить AKI за несколько шагов](docs/SETUP-RU.md)** · [Справочник команд](docs/ACTIONS-018.md) · [Чек-лист и передача разработки](docs/CONTINUE-020.md)
 
 Локальная настольная бета-версия. Имя произносится «Аки». По умолчанию помощник обращается к владельцу «Палач». Обычные команды не требуют языковой модели, подписки или подключения к облачному распознаванию.
 

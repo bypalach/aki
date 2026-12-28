@@ -1,14 +1,14 @@
 # Продолжение AKI 0.2.0
 
-Ветка [feature/aki-voice-020](https://github.com/bypalach/aki/tree/feature/aki-voice-020) создана от work/aki-voice-0113 (c9cf4e6), включающей main 74483c9. Не объединять с main и не создавать публичный релиз без отдельного поручения.
+Ветка [feature/aki-voice-020](https://github.com/bypalach/aki/tree/feature/aki-voice-020) создана от work/aki-voice-0113 (c9cf4e6), включающей main 74483c9. По поручению владельца main обновлена до 08bad5b, опубликован v0.2.0.
 
 ## Проверенная база и сборка
 
 Последний проверенный коммит приложения [4907e65](https://github.com/bypalach/aki/commit/4907e650521742ecd74fb2c2069f2e3433c7d3b2). [Сборка №49](https://github.com/bypalach/aki/actions/runs/52116667548) прошла на Windows Server 2025, Python 3.11 x64. В Windows за 175,47 с прошло 1366 тестов, пропущено 12. В Linux на том же коммите с Python 3.12 за 244,01 с прошло 1375 тестов, пропущены три проверки Windows API. Позднее в ветку добавлены измерительные сценарии, отчёты и автономный лист для проверки имени. Файлы приложения и упаковки совпадают с деревом сборки.
 
-[Установщик с контрольной суммой](https://github.com/bypalach/aki/actions/runs/52116667548/artifacts/17979498851) · [Полный комплект с переносимой версией](https://github.com/bypalach/aki/actions/runs/52116667548/artifacts/17979339295). Для загрузки может понадобиться вход в GitHub. По данным Actions на момент проверки оба архива доступны до 03.01.2027 13:52 UTC. Руководства в сборке отражают состояние на момент её запуска. Последние измерения и тесты находятся в этой ветке.
+[Скачать AKI-Setup.exe](https://github.com/bypalach/aki/releases/download/v0.2.0/AKI-Setup.exe) · [Релиз 0.2.0, переносимая версия и SHA-256](https://github.com/bypalach/aki/releases/tag/v0.2.0)
 
-После извлечения из ZIP выполните `Get-FileHash .\AKI-Setup.exe -Algorithm SHA256` в PowerShell. SHA-256 файла **AKI-Setup.exe** по журналу сборки, файлу контрольной суммы и локальной проверке совпадает.
+После скачивания выполните `Get-FileHash .\AKI-Setup.exe -Algorithm SHA256` в PowerShell. SHA-256 файла **AKI-Setup.exe** по журналу сборки, файлу контрольной суммы и локальной проверке совпадает.
 
 ```text
 b727ade7743071180130c92c2c3db24c48cefe2d6cf1939c7b9606db8e254f87
